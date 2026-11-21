@@ -552,6 +552,15 @@ class HistoryStateTest {
     }
 
     @Test
+    fun timeLeftOnlyForAnEpisodeUnderWay() {
+        val id = EpisodeId("f", "g")
+        assertEquals(348_000L, HistoryState.timeLeftMs(PlaybackProgress(id, 252_000, 600_000, false, 1)))
+        assertEquals(null, HistoryState.timeLeftMs(PlaybackProgress(id, 0, 600_000, false, 1)))
+        assertEquals(null, HistoryState.timeLeftMs(PlaybackProgress(id, 10_000, 600_000, true, 1)))
+        assertEquals(null, HistoryState.timeLeftMs(PlaybackProgress(id, 10_000, 0, false, 1)))
+    }
+
+    @Test
     fun percentPlayedIsFullOnlyOnceCompleted() {
         val id = EpisodeId("f", "g")
         assertEquals(42, HistoryState.percentPlayed(PlaybackProgress(id, 252_000, 600_000, false, 1)))

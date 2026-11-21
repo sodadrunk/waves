@@ -349,18 +349,18 @@ private fun HistoryList(
                                 entry.episodeTitle, style = listTitleStyle(),
                                 maxLines = 2, overflow = TextOverflow.Ellipsis,
                             )
-                            // How much of the episode has been played (a tick once all of it), and the show.
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            // How much of the episode is left (a tick once it's done), and at the line's end the show.
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val left = ui.left[entry.episodeId].takeIf { entry.episodeId !in live }
                                 if (played == 100) {
                                     Icon(
                                         Icons.Rounded.Check, "Completed", Modifier.size(13.dp),
                                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                                     )
-                                    MetaText(" · ")
-                                } else if (played != null) {
-                                    MetaText("$played% · ")
+                                } else if (left != null) {
+                                    MetaText("${formatMinutes(left)} left")
                                 }
-                                MetaText(entry.podcastTitle, Modifier.weight(1f, fill = false))
+                                MetaText(entry.podcastTitle, Modifier.weight(1f), textAlign = TextAlign.End)
                             }
                         }
                     }
@@ -383,15 +383,6 @@ private fun HistoryList(
                             )
                         } else {
                             RowBack(onClose = { turned = null }, back) {
-                                // Always to play: the one playing already just carries on (the player has the pause).
-                                RowIconButton(
-                                    if (played == 100) Icons.Rounded.Replay else Icons.Rounded.PlayArrow,
-                                    if (played == 100) "Replay" else "Play",
-                                    onClick = {
-                                        onPlay(entry)
-                                        turned = null
-                                    },
-                                )
                                 // Only to mark it played: a completed episode just starts over when played again, and
                                 // a stream on air has no end to reach.
                                 if (played != 100 && entry.episodeId !in live) {
@@ -424,6 +415,15 @@ private fun HistoryList(
                                         )
                                     }
                                 }
+                                // Last, at the right: always to play; the one playing already just carries on (the player has the pause).
+                                RowIconButton(
+                                    if (played == 100) Icons.Rounded.Replay else Icons.Rounded.PlayArrow,
+                                    if (played == 100) "Replay" else "Play",
+                                    onClick = {
+                                        onPlay(entry)
+                                        turned = null
+                                    },
+                                )
                             }
                         }
                     }

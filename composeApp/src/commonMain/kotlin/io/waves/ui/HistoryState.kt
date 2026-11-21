@@ -42,6 +42,8 @@ data class HistoryUiState(
     val downloadedOnly: Boolean = false,
     /** How much of each episode has been played, in percent ([HistoryState.percentPlayed]); none for one with no telling. */
     val played: Map<EpisodeId, Int> = emptyMap(),
+    /** How much of each episode under way is left to play, in ms; none for one not started, done, or of unknown length. */
+    val left: Map<EpisodeId, Long> = emptyMap(),
     /** The clock when this was worked out; ticks over with the minutes, for ages shown beside the list. */
     val now: Long = currentTimeMillis(),
 )
@@ -107,6 +109,7 @@ class HistoryState(
                 downloaded = downloaded.size,
                 downloadedOnly = only,
                 played = progress.mapNotNull { p -> percentPlayed(p)?.let { p.episodeId to it } }.toMap(),
+                left = progress.mapNotNull { p -> timeLeftMs(p)?.let { p.episodeId to it } }.toMap(),
                 now = now,
             )
         }.stateIn(scope, SharingStarted.Eagerly, HistoryUiState())
@@ -120,6 +123,12 @@ class HistoryState(
          * How far an episode has been played, in percent: 100 only once it is completed, and null when its length
          * isn't known.
          */
+        /** What's left of an episode under way, in ms: none when it isn't started, is done, or its length isn't known. */
+        fun timeLeftMs(progress: PlaybackProgress): Long? = when {
+            progress.completed || progress.positionMs <= 0 || progress.durationMs <= 0 -> null
+            else -> (progress.durationMs - progress.positionMs).coerceAtLeast(0)
+        }
+
         fun percentPlayed(progress: PlaybackProgress): Int? = when {
             progress.completed -> 100
             progress.durationMs <= 0 -> null

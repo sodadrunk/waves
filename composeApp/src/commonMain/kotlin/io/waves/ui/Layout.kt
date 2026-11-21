@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -168,9 +169,16 @@ fun Section(title: String, modifier: Modifier = Modifier, content: @Composable C
 
 /** Secondary line under a row title (dates, durations, show names). */
 @Composable
-fun MetaText(text: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified, maxLines: Int = 1) {
+fun MetaText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    maxLines: Int = 1,
+    textAlign: TextAlign? = null,
+) {
     Text(
         text,
+        textAlign = textAlign,
         style = MaterialTheme.typography.labelSmall,
         color = if (color != Color.Unspecified) color else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
         maxLines = maxLines,
