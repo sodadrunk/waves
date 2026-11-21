@@ -85,18 +85,23 @@ class UpNextRankingTest {
             emptyMap(), emptyList(), now,
         )
         val bIndex = items.indexOfFirst { it.podcast == podcastB }
-        assertTrue(bIndex in 1..2, "Beta should surface near the top, was at $bIndex")
+        assertTrue(bIndex in 0..2, "Beta should surface near the top, was at $bIndex")
     }
 
     @Test
     fun capsCandidatesPerShowAndTotal() {
         val many = (1..30).map { ep(podcastA, it, it.toDouble()) }
         val items = UpNextRanking.rank(
-            listOf(podcastA), mapOf(podcastA.feedUrl to many), emptyMap(), emptyList(), now,
+            listOf(podcastA), mapOf(podcastA.feedUrl to many), emptyMap(), sessions(podcastA, 3, ageDays = 40.0), now,
             limit = 50, perShowCandidates = 10,
         )
         assertEquals(10, items.size)
         assertEquals(many.take(10), items.map { it.row.episode })
+        // A show never listened to offers only its newest few.
+        assertEquals(
+            many.take(3),
+            UpNextRanking.rank(listOf(podcastA), mapOf(podcastA.feedUrl to many), emptyMap(), emptyList(), now).map { it.row.episode },
+        )
         assertEquals(
             3,
             UpNextRanking.rank(listOf(podcastA), mapOf(podcastA.feedUrl to many), emptyMap(), emptyList(), now, limit = 3).size,
@@ -151,6 +156,62 @@ class UpNextRankingTest {
             downloaded = setOf(e.id),
         )
         assertTrue(items.isEmpty())
+    }
+
+    @Test
+    fun yesterdaysDailyIsStalerThanLastWeeksWeekly() {
+        val daily = (0..9).map { ep(podcastA, it, 1.0 + it) } // one a day, the newest a day old
+        val weekly = (0..9).map { ep(podcastB, it, 3.0 + 7 * it) } // one a week, the newest three days old
+        val items = UpNextRanking.rank(
+            listOf(podcastA, podcastB),
+            mapOf(podcastA.feedUrl to daily, podcastB.feedUrl to weekly),
+            emptyMap(), sessions(podcastA, 3) + sessions(podcastB, 3), now,
+        )
+        // The daily's day-old episode is behind the weekly's three-day-old one.
+        assertEquals(weekly.first(), items.first().row.episode)
+        assertEquals(1.0, UpNextRanking.cadenceDays(daily))
+        assertEquals(7.0, UpNextRanking.cadenceDays(weekly))
+    }
+
+    @Test
+    fun anOldBacklogIsLeftOutButTheNewestStays() {
+        val monthly = (0..5).map { ep(podcastA, it, 40.0 + 30 * it) }
+        val items = UpNextRanking.rank(
+            listOf(podcastA), mapOf(podcastA.feedUrl to monthly), emptyMap(), sessions(podcastA, 3), now,
+        )
+        // Monthly: six gaps (180 days) reach back to the episode 160 days old, not those older.
+        assertEquals(monthly.take(5), items.map { it.row.episode })
+        val stale = (0..5).map { ep(podcastB, it, 100.0 + it) }
+        assertEquals(
+            listOf(stale.first()),
+            UpNextRanking.rank(listOf(podcastB), mapOf(podcastB.feedUrl to stale), emptyMap(), sessions(podcastB, 3), now)
+                .map { it.row.episode },
+        )
+    }
+
+    @Test
+    fun aMomentTriedLongAgoIsNotContinueListeningAndTheLastMinutesCountAsDone() {
+        val tried = ep(podcastA, 1, 60.0)
+        val nearlyDone = ep(podcastA, 2, 1.0)
+        val fresh = ep(podcastA, 3, 0.5)
+        val items = UpNextRanking.rank(
+            listOf(podcastA), mapOf(podcastA.feedUrl to listOf(tried, nearlyDone, fresh)),
+            listOf(progress(tried, 30_000, ageDays = 45.0), progress(nearlyDone, 1_750_000)).associateBy { it.episodeId },
+            sessions(podcastA, 3), now,
+        )
+        assertEquals(listOf(fresh, tried), items.map { it.row.episode }) // not the nearly done one
+        assertTrue(items.none { it.reason == UpNextReason.ContinueListening })
+    }
+
+    @Test
+    fun aTrailerCountsForLittle() {
+        val trailer = ep(podcastA, 1, 0.1).copy(title = "Introducing: Season 2 Trailer", durationSeconds = 120)
+        val episode = ep(podcastB, 1, 4.0)
+        val items = UpNextRanking.rank(
+            listOf(podcastA, podcastB), mapOf(podcastA.feedUrl to listOf(trailer), podcastB.feedUrl to listOf(episode)),
+            emptyMap(), emptyList(), now,
+        )
+        assertEquals(listOf(episode, trailer), items.map { it.row.episode })
     }
 
     @Test

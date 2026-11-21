@@ -158,6 +158,8 @@ class HomeState(
                 shelf = UpNextRanking.orderShelf(subs, subscribed, byId, history, now),
                 upNext = UpNextRanking.rank(subs + others.keys, visible, byId, history, now, limit = upNextLimit,
                     downloaded = downloadedAt.keys, downloadedAt = downloadedAt.filterValues { it > 0 },
+                    // Offline, everything that can play is listed: there's nothing else.
+                    keep = playable.orEmpty(),
                 ),
                 hasEpisodes = subscribed.values.any { it.isNotEmpty() },
             )
