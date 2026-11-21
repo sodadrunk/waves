@@ -13,12 +13,12 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Build release APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -33,7 +33,7 @@ jobs:
             ./gradlew :composeApp:assembleRelease -Pwaves.version="$version"
           mkdir -p dist
           cp composeApp/build/outputs/apk/release/composeApp-release.apk "dist/waves-$version.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: dist/
@@ -41,12 +41,12 @@ jobs:
   macos:
     runs-on: macos-15 # Apple Silicon; macos-14 is retired on 2026-11-02
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Build release DMG
         env:
           WAVES_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
@@ -56,7 +56,7 @@ jobs:
           ./gradlew :composeApp:packageReleaseDmg -Pwaves.version="$version" -Ppackaging.javaHome="$JAVA_HOME"
           mkdir -p dist
           cp composeApp/build/compose/binaries/main-release/dmg/Waves-"$version".dmg "dist/Waves-$version-arm64.dmg"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: dist/
@@ -65,10 +65,10 @@ jobs:
     needs: [android, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
