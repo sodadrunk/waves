@@ -179,8 +179,8 @@ class OfflineModeTest {
 
         offline.value = false
         settle()
-        // Online, the older of the two is past the show's backlog window (both are from 1970 here).
-        assertEquals(listOf(epB.id), home.state.value.upNext.map { it.row.episode.id })
+        // Online too: a show whose episodes are all old (from 1970 here) offers its oldest unplayed.
+        assertEquals(setOf(epA.id, epB.id), home.state.value.upNext.map { it.row.episode.id }.toSet())
         home.refreshAll()
         settle()
         assertEquals(listOf(podcastA.feedUrl), feeds.fetched)

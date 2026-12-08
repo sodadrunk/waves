@@ -181,12 +181,46 @@ class UpNextRankingTest {
         )
         // Monthly: six gaps (180 days) reach back to the episode 160 days old, not those older.
         assertEquals(monthly.take(5), items.map { it.row.episode })
-        val stale = (0..5).map { ep(podcastB, it, 100.0 + it) }
-        assertEquals(
-            listOf(stale.first()),
-            UpNextRanking.rank(listOf(podcastB), mapOf(podcastB.feedUrl to stale), emptyMap(), sessions(podcastB, 3), now)
-                .map { it.row.episode },
+    }
+
+    @Test
+    fun aFinishedSeriesOffersItsOldestUnplayedInOrder() {
+        // A daily series that ended 100 days ago; its first episode has been played.
+        val series = (0..9).map { ep(podcastB, it, 100.0 + it) }
+        val first = series.last()
+        val items = UpNextRanking.rank(
+            listOf(podcastB), mapOf(podcastB.feedUrl to series),
+            listOf(progress(first, 1_800_000, completed = true)).associateBy { it.episodeId }, sessions(podcastB, 3), now,
         )
+        assertEquals(setOf(series[8], series[7], series[6]), items.map { it.row.episode }.toSet())
+    }
+
+    @Test
+    fun aShortEpisodeHalfPlayedStaysAndALengthOfNothingDoesNotHideOne() {
+        val brief = ep(podcastA, 1, 0.5).copy(durationSeconds = 240)
+        val unknown = ep(podcastA, 2, 1.0).copy(durationSeconds = 0)
+        val items = UpNextRanking.rank(
+            listOf(podcastA), mapOf(podcastA.feedUrl to listOf(brief, unknown)),
+            listOf(
+                PlaybackProgress(brief.id, 120_000, 240_000, false, now - day / 2), // two minutes of four
+                PlaybackProgress(unknown.id, 0, 0, false, 0), // saved at 0:00 (a download, say)
+            ).associateBy { it.episodeId },
+            sessions(podcastA, 3), now,
+        )
+        assertEquals(setOf(brief, unknown), items.map { it.row.episode }.toSet())
+        assertEquals(UpNextReason.ContinueListening, items.first { it.row.episode == brief }.reason)
+    }
+
+    @Test
+    fun aShowsScheduleIsReadFromAllItsEpisodesWhenOnlySomeAreListed() {
+        val daily = (0..9).map { ep(podcastA, it, 1.0 + it) }
+        val cachedOnly = listOf(daily[0], daily[5], daily[9])
+        val offline = UpNextRanking.rank(
+            listOf(podcastA), mapOf(podcastA.feedUrl to cachedOnly), emptyMap(), emptyList(), now,
+            keep = cachedOnly.map { it.id }.toSet(), allEpisodesByFeed = mapOf(podcastA.feedUrl to daily),
+        )
+        assertEquals(cachedOnly, offline.map { it.row.episode })
+        assertEquals(1.0, UpNextRanking.cadenceDays(daily))
     }
 
     @Test

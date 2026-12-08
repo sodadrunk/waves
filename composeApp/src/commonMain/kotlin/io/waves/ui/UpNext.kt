@@ -22,12 +22,14 @@ data class UpNextItem(val podcast: Podcast, val row: EpisodeRow, val reason: UpN
  * - Episode score: freshness on the publish date times (1 + affinity). Freshness halves over twice the show's usual
  *   gap between episodes, between 2 and 14 days: yesterday's daily news is staler than last week's weekly.
  * - Unfinished episodes get a boost that fades with a 7-day half-life since they were last played. One barely
- *   started (under a tenth) and left for a month counts as not started; one played to its last two minutes (or 95%)
- *   counts as done.
- * - Completed episodes are left out. Each show contributes its unfinished episodes plus its newest unplayed ones:
- *   at most `perShowCandidates` (only [UNFOLLOWED_CANDIDATES] from a show never listened to), and none older than
- *   six of its gaps or three weeks, whichever is longer, but always the newest. Every further pick from the same
- *   show is halved, so one prolific show can't fill the list.
+ *   started (a tenth or less) and left for a month counts as not started; one the player would count as finished
+ *   ([PlaybackController.isCompleted]: its last 30 seconds, or 95%) counts as done.
+ * - Completed episodes are left out. Each show contributes its unfinished episodes plus unplayed ones. A show still
+ *   publishing (its newest within six of its gaps or three weeks, whichever is longer) offers its newest that recent:
+ *   at most `perShowCandidates` (only [UNFOLLOWED_CANDIDATES] from a show never listened to), or else its newest
+ *   unplayed when nothing is under way. A show that has stopped (a finished series) offers its oldest unplayed,
+ *   [ENDED_CANDIDATES] at most, to go through it in order. Every further pick from the same show is halved, so one
+ *   prolific show can't fill the list.
  * - A trailer (a short episode called one) counts for little.
  * - Downloaded episodes (downloaded by hand, in any download state) rank high: a boost just under an unfinished
  *   episode's that fades with a 7-day half-life since the download, down to a small lasting one. They're always listed, after the ranked ones if
@@ -54,8 +56,7 @@ object UpNextRanking {
     private const val BACKLOG_GAPS = 6
     private const val BACKLOG_MIN_DAYS = 21.0
     private const val UNFOLLOWED_CANDIDATES = 3
-    private const val NEARLY_DONE_SHARE = 0.95
-    private const val NEARLY_DONE_LEFT_MS = 2 * 60 * 1000L
+    private const val ENDED_CANDIDATES = 3
     private const val ABANDONED_SHARE = 0.1
     private const val ABANDONED_AFTER_MS = 30 * DAY
     private const val TRAILER_MAX_SECONDS = 5 * 60L
@@ -74,22 +75,34 @@ object UpNextRanking {
         downloadedAt: Map<EpisodeId, Long> = emptyMap(),
         /** Listed whatever the caps (unplayed), without a boost: what can play offline, while offline. */
         keep: Set<EpisodeId> = emptySet(),
+        /**
+         * Every stored episode by feed, where [episodesByFeed] holds only some (offline, just what can play): a show's
+         * schedule is read from them all, so it doesn't change with the connection.
+         */
+        allEpisodesByFeed: Map<String, List<Episode>> = episodesByFeed,
     ): List<UpNextItem> {
         val affinity = showAffinity(history, progress.values, now)
         val remaining = podcasts.sortedBy { it.title.lowercase() }.flatMap { podcast ->
             val a = affinity[podcast.feedUrl] ?: 0.0
             val all = episodesByFeed[podcast.feedUrl].orEmpty()
-            val gapDays = cadenceDays(all)
+            val stored = allEpisodesByFeed[podcast.feedUrl].orEmpty().ifEmpty { all }
+            val gapDays = cadenceDays(stored)
             val halfLife = (gapDays * CADENCE_HALF_LIVES).coerceIn(MIN_FRESHNESS_HALF_LIFE_DAYS, FRESHNESS_HALF_LIFE_DAYS)
             val unplayed = all
                 .filter { !isDone(progress[it.id], it) }
                 .sortedByDescending { it.publishedAtEpochMs ?: Long.MIN_VALUE }
-            val (started, fresh) = unplayed.partition { isStarted(progress[it.id], now) }
+            val (started, fresh) = unplayed.partition { isStarted(progress[it.id], now, it) }
             val cap = if (a > 0.0) perShowCandidates else minOf(perShowCandidates, UNFOLLOWED_CANDIDATES)
             val window = maxOf(BACKLOG_MIN_DAYS, BACKLOG_GAPS * gapDays) * DAY
-            val kept = fresh.filterIndexed { i, e ->
-                e.id in downloaded || e.id in keep || (i < cap && (i == 0 || now - (e.publishedAtEpochMs ?: now) <= window))
-            }
+            fun recent(e: Episode) = now - (e.publishedAtEpochMs ?: now) <= window
+            val newest = stored.maxOfOrNull { it.publishedAtEpochMs ?: now }
+            val publishing = newest == null || now - newest <= window
+            val offered = when {
+                publishing -> fresh.filter(::recent).take(cap).ifEmpty { if (started.isEmpty()) fresh.take(1) else emptyList() }
+                started.isEmpty() -> fresh.asReversed().take(minOf(cap, ENDED_CANDIDATES))
+                else -> emptyList()
+            }.toSet()
+            val kept = fresh.filter { e -> e in offered || e.id in downloaded || e.id in keep }
             (started + kept).map { episode ->
                 val row = EpisodeRow(episode, progress[episode.id])
                 val since = if (episode.id in downloaded) now - (downloadedAt[episode.id] ?: now) else null
@@ -126,7 +139,7 @@ object UpNextRanking {
         val affinity = showAffinity(history, progress.values, now)
         val key = podcasts.associate { p ->
             val newest = episodesByFeed[p.feedUrl].orEmpty()
-                .filter { progress[it.id]?.completed != true }
+                .filter { !isDone(progress[it.id], it) }
                 .maxOfOrNull { it.publishedAtEpochMs ?: Long.MIN_VALUE }
             val freshness = newest?.takeIf { it != Long.MIN_VALUE }?.let { decay(now - it, FRESHNESS_HALF_LIFE_DAYS) } ?: 0.0
             p.feedUrl to (affinity[p.feedUrl] ?: 0.0) + freshness
@@ -166,7 +179,7 @@ object UpNextRanking {
         val weight = if (isTrailer(row.episode)) TRAILER_WEIGHT else 1.0
         val base = freshness * (1 + affinity) * weight + downloadBoost
         val p = row.progress
-        return if (p != null && isStarted(p, now)) {
+        return if (p != null && isStarted(p, now, row.episode)) {
             base + RESUME_BASE + RESUME_RECENT * decay(now - p.updatedAtEpochMs, RESUME_HALF_LIFE_DAYS)
         } else {
             base
@@ -187,18 +200,22 @@ object UpNextRanking {
         return seconds <= TRAILER_MAX_SECONDS && "trailer" in episode.title.lowercase()
     }
 
-    /** Completed, or played to its last couple of minutes: nothing left to come back to. */
+    /** Completed, or played as far as the player counts as finished: nothing left to come back to. */
     private fun isDone(p: PlaybackProgress?, episode: Episode): Boolean {
         if (p == null) return false
         if (p.completed) return true
-        val length = p.durationMs.takeIf { it > 0 } ?: episode.durationSeconds?.times(1000) ?: return false
-        return p.positionMs >= length * NEARLY_DONE_SHARE || (p.positionMs > 0 && length - p.positionMs <= NEARLY_DONE_LEFT_MS)
+        val length = lengthOf(p, episode) ?: return false
+        return PlaybackController.isCompleted(p.positionMs, length)
     }
+
+    /** The episode's length as the player knows it, else as its feed gives it; null when neither does (0 included). */
+    private fun lengthOf(p: PlaybackProgress, episode: Episode): Long? =
+        p.durationMs.takeIf { it > 0 } ?: episode.durationSeconds?.times(1000)?.takeIf { it > 0 }
 
     private fun reason(row: EpisodeRow, affinity: Double, now: Long, downloaded: Boolean): UpNextReason {
         val published = row.episode.publishedAtEpochMs
         return when {
-            isStarted(row.progress, now) -> UpNextReason.ContinueListening
+            isStarted(row.progress, now, row.episode) -> UpNextReason.ContinueListening
             downloaded -> UpNextReason.Downloaded
             published != null && now - published <= NEW_WITHIN_MS -> UpNextReason.New
             affinity >= FREQUENT_AFFINITY -> UpNextReason.FrequentShow
@@ -206,10 +223,13 @@ object UpNextRanking {
         }
     }
 
-    /** Under way: played some, not to the end, and not merely tried a while ago (a tenth or less, a month back). */
-    private fun isStarted(p: PlaybackProgress?, now: Long): Boolean {
+    /**
+     * Under way: played some, not to the end, and not merely tried a while ago (a tenth or less, a month back). Of
+     * unknown length, any play counts.
+     */
+    private fun isStarted(p: PlaybackProgress?, now: Long, episode: Episode): Boolean {
         if (p == null || p.completed || p.positionMs <= 0) return false
-        val share = if (p.durationMs > 0) p.positionMs.toDouble() / p.durationMs else 1.0
+        val share = lengthOf(p, episode)?.let { p.positionMs.toDouble() / it } ?: 1.0
         return share > ABANDONED_SHARE || now - p.updatedAtEpochMs < ABANDONED_AFTER_MS
     }
 

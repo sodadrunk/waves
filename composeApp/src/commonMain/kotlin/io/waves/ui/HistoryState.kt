@@ -119,16 +119,16 @@ class HistoryState(
     }
 
     companion object {
-        /**
-         * How far an episode has been played, in percent: 100 only once it is completed, and null when its length
-         * isn't known.
-         */
         /** What's left of an episode under way, in ms: none when it isn't started, is done, or its length isn't known. */
         fun timeLeftMs(progress: PlaybackProgress): Long? = when {
             progress.completed || progress.positionMs <= 0 || progress.durationMs <= 0 -> null
             else -> (progress.durationMs - progress.positionMs).coerceAtLeast(0)
         }
 
+        /**
+         * How far an episode has been played, in percent: 100 only once it is completed, and null when its length
+         * isn't known.
+         */
         fun percentPlayed(progress: PlaybackProgress): Int? = when {
             progress.completed -> 100
             progress.durationMs <= 0 -> null

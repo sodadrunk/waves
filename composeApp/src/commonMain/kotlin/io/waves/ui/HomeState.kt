@@ -160,6 +160,7 @@ class HomeState(
                     downloaded = downloadedAt.keys, downloadedAt = downloadedAt.filterValues { it > 0 },
                     // Offline, everything that can play is listed: there's nothing else.
                     keep = playable.orEmpty(),
+                    allEpisodesByFeed = listed,
                 ),
                 hasEpisodes = subscribed.values.any { it.isNotEmpty() },
             )
