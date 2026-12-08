@@ -36,7 +36,7 @@ class UpNextRankingTest {
         PlaybackProgress(e.id, positionMs, 1_800_000, completed, now - (ageDays * day).toLong())
 
     @Test
-    fun unfinishedEpisodeComesFirstAndCompletedIsHidden() {
+    fun aNewEpisodeComesBeforeOneLeftHalfPlayedAndCompletedIsHidden() {
         val fresh = ep(podcastA, 1, 0.5)
         val unfinished = ep(podcastA, 2, 20.0)
         val done = ep(podcastA, 3, 0.1)
@@ -46,8 +46,8 @@ class UpNextRankingTest {
             listOf(progress(unfinished, 600_000), progress(done, 1_800_000, completed = true)).associateBy { it.episodeId },
             emptyList(), now,
         )
-        assertEquals(listOf(unfinished, fresh), items.map { it.row.episode })
-        assertEquals(listOf(UpNextReason.ContinueListening, UpNextReason.New), items.map { it.reason })
+        assertEquals(listOf(fresh, unfinished), items.map { it.row.episode })
+        assertEquals(listOf(UpNextReason.New, UpNextReason.ContinueListening), items.map { it.reason })
     }
 
     @Test
@@ -122,16 +122,18 @@ class UpNextRankingTest {
     }
 
     @Test
-    fun aDownloadRanksAboveFreshEpisodesButBelowOneBeingListenedTo() {
+    fun aDownloadRanksAboveFreshEpisodesAndThoseAboveOneLeftHalfPlayed() {
+        val podcastC = Podcast("https://c.example/feed", "Cee Talk")
         val started = ep(podcastA, 1, 20.0)
-        val fresh = ep(podcastB, 2, 0.2)
+        val fresh = ep(podcastC, 2, 0.2) // another show's, so the same-show halving doesn't come into it
         val download = ep(podcastB, 3, 30.0)
         val items = UpNextRanking.rank(
-            listOf(podcastA, podcastB), mapOf(podcastA.feedUrl to listOf(started), podcastB.feedUrl to listOf(fresh, download)),
+            listOf(podcastA, podcastB, podcastC),
+            mapOf(podcastA.feedUrl to listOf(started), podcastB.feedUrl to listOf(download), podcastC.feedUrl to listOf(fresh)),
             listOf(progress(started, 60_000)).associateBy { it.episodeId }, emptyList(), now,
             downloaded = setOf(download.id), downloadedAt = mapOf(download.id to now - 3 * day),
         )
-        assertEquals(listOf(started, download, fresh), items.map { it.row.episode })
+        assertEquals(listOf(download, fresh, started), items.map { it.row.episode })
     }
 
     @Test
@@ -160,14 +162,14 @@ class UpNextRankingTest {
 
     @Test
     fun yesterdaysDailyIsStalerThanLastWeeksWeekly() {
-        val daily = (0..9).map { ep(podcastA, it, 1.0 + it) } // one a day, the newest a day old
-        val weekly = (0..9).map { ep(podcastB, it, 3.0 + 7 * it) } // one a week, the newest three days old
+        val daily = (0..9).map { ep(podcastA, it, 4.0 + it) } // one a day, the newest four days old
+        val weekly = (0..9).map { ep(podcastB, it, 5.0 + 7 * it) } // one a week, the newest five days old
         val items = UpNextRanking.rank(
             listOf(podcastA, podcastB),
             mapOf(podcastA.feedUrl to daily, podcastB.feedUrl to weekly),
             emptyMap(), sessions(podcastA, 3) + sessions(podcastB, 3), now,
         )
-        // The daily's day-old episode is behind the weekly's three-day-old one.
+        // Past the days an episode counts as just out, the daily's is staler than the weekly's older one.
         assertEquals(weekly.first(), items.first().row.episode)
         assertEquals(1.0, UpNextRanking.cadenceDays(daily))
         assertEquals(7.0, UpNextRanking.cadenceDays(weekly))
@@ -185,14 +187,63 @@ class UpNextRankingTest {
 
     @Test
     fun aFinishedSeriesOffersItsOldestUnplayedInOrder() {
-        // A daily series that ended 100 days ago; its first episode has been played.
-        val series = (0..9).map { ep(podcastB, it, 100.0 + it) }
+        // A daily series that ended over a year ago; its first episode has been played.
+        val series = (0..9).map { ep(podcastB, it, 400.0 + it) }
         val first = series.last()
         val items = UpNextRanking.rank(
             listOf(podcastB), mapOf(podcastB.feedUrl to series),
             listOf(progress(first, 1_800_000, completed = true)).associateBy { it.episodeId }, sessions(podcastB, 3), now,
         )
         assertEquals(setOf(series[8], series[7], series[6]), items.map { it.row.episode }.toSet())
+    }
+
+    @Test
+    fun aFinishedSeriesStartedPartwayGoesOnFromThereAndKeepsItsPlace() {
+        // Fifty episodes, a day apart, ending over a year ago; #40 to #45 played (index 0 is the last episode).
+        val series = (0..49).map { ep(podcastB, it, 400.0 + it) }
+        val number = { n: Int -> series[50 - n] }
+        val done = (40..45).map { PlaybackProgress(number(it).id, 1_800_000, 1_800_000, true, now - day) }
+        // Plenty of recent episodes from other shows, more than the list takes.
+        val others = (1..30).map { i -> Podcast("https://s$i.example/feed", "Show $i") }
+        val items = UpNextRanking.rank(
+            listOf(podcastB) + others,
+            mapOf(podcastB.feedUrl to series) + others.associate { it.feedUrl to (0..2).map { n -> ep(it, n, 1.0 + n) } },
+            done.associateBy { it.episodeId }, sessions(podcastB, 3, ageDays = 1.0), now, limit = 20,
+        )
+        val fromSeries = items.filter { it.podcast == podcastB }.map { it.row.episode }
+        // The next one leads them, and only those after where the listener got to are offered.
+        assertEquals(number(46), fromSeries.first())
+        assertTrue(fromSeries.all { it in listOf(number(46), number(47), number(48)) }, "offered: $fromSeries")
+        assertTrue(items.indexOfFirst { it.podcast == podcastB } < 5, "near the top though the others are newer")
+    }
+
+    @Test
+    fun aShowOnABreakOffersItsNewestUnplayedNotItsFirst() {
+        // Weekly, silent for seven weeks, every recent one played, a long archive left.
+        val show = (0..99).map { ep(podcastA, it, 49.0 + 7 * it) }
+        val played = show.take(10).map { PlaybackProgress(it.id, 1_800_000, 1_800_000, true, now - 50 * day) }
+        val items = UpNextRanking.rank(
+            listOf(podcastA), mapOf(podcastA.feedUrl to show), played.associateBy { it.episodeId }, sessions(podcastA, 3), now,
+        )
+        assertEquals(listOf(show[10]), items.map { it.row.episode })
+    }
+
+    @Test
+    fun anUndatedEpisodeDoesNotKeepAFinishedSeriesGoing() {
+        val series = (0..9).map { ep(podcastB, it, 400.0 + it) } + ep(podcastB, 99, 0.0).copy(publishedAtEpochMs = null)
+        val items = UpNextRanking.rank(listOf(podcastB), mapOf(podcastB.feedUrl to series), emptyMap(), sessions(podcastB, 3), now)
+        assertTrue(series[9] in items.map { it.row.episode }, "the series' first episode is offered")
+    }
+
+    @Test
+    fun aTrailerTalkWithNoLengthIsNotTakenForATrailer() {
+        val review = ep(podcastA, 1, 1.0).copy(title = "Trailer Talk #12", durationSeconds = 0)
+        val other = ep(podcastB, 1, 1.5)
+        val items = UpNextRanking.rank(
+            listOf(podcastA, podcastB), mapOf(podcastA.feedUrl to listOf(review), podcastB.feedUrl to listOf(other)),
+            emptyMap(), emptyList(), now,
+        )
+        assertEquals(listOf(review, other), items.map { it.row.episode })
     }
 
     @Test
@@ -213,14 +264,14 @@ class UpNextRankingTest {
 
     @Test
     fun aShowsScheduleIsReadFromAllItsEpisodesWhenOnlySomeAreListed() {
-        val daily = (0..9).map { ep(podcastA, it, 1.0 + it) }
-        val cachedOnly = listOf(daily[0], daily[5], daily[9])
-        val offline = UpNextRanking.rank(
-            listOf(podcastA), mapOf(podcastA.feedUrl to cachedOnly), emptyMap(), emptyList(), now,
-            keep = cachedOnly.map { it.id }.toSet(), allEpisodesByFeed = mapOf(podcastA.feedUrl to daily),
-        )
-        assertEquals(cachedOnly, offline.map { it.row.episode })
-        assertEquals(1.0, UpNextRanking.cadenceDays(daily))
+        // Daily, so its window is three weeks; the two listed alone would read as one every 15 days (a 90-day window).
+        val daily = (0..29).map { ep(podcastA, it, 10.0 + it) }
+        val listed = listOf(daily[0], daily[15])
+        fun rank(all: Map<String, List<Episode>>) = UpNextRanking.rank(
+            listOf(podcastA), mapOf(podcastA.feedUrl to listed), emptyMap(), sessions(podcastA, 3), now, allEpisodesByFeed = all,
+        ).map { it.row.episode }
+        assertEquals(listOf(daily[0]), rank(mapOf(podcastA.feedUrl to daily)))
+        assertEquals(listed, rank(mapOf(podcastA.feedUrl to listed)))
     }
 
     @Test
@@ -298,7 +349,8 @@ class HomeUpNextStateTest {
         library.subscribe(podcastB)
         library.upsertEpisodes(podcastA.feedUrl, listOf(episode(podcastA, 1), episode(podcastA, 2)))
         library.upsertEpisodes(podcastB.feedUrl, listOf(episode(podcastB, 1)))
-        val s = HomeState(library, MapFeedRepository(emptyMap()), backgroundScope, clock = { 10_000L }, workContext = EmptyCoroutineContext)
+        // A month on, so none of them is new enough to come before one under way.
+        val s = HomeState(library, MapFeedRepository(emptyMap()), backgroundScope, clock = { 30 * 86_400_000L }, workContext = EmptyCoroutineContext)
         settle()
         val before = s.state.value.upNext.map { it.row.episode.id }
         val started = before.last()
