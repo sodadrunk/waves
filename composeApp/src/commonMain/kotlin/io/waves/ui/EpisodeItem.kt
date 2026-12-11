@@ -275,9 +275,10 @@ fun EpisodeItem(
                     // A stream on air has nothing to download and no end to mark it played at.
                     if (!row.live) downloadControl?.invoke(Modifier.size(RowControlSize))
                     if (onToggleComplete != null && !row.played && !row.live) {
-                        // A little closer to the download button than their touch areas would set it.
-                        IconButton(onClick = onToggleComplete, modifier = Modifier.offset(x = (-6).dp).size(RowControlSize)) {
-                            CompleteGlyph("Mark complete")
+                        // The tick drawn a little closer to the download button than their touch areas would set it;
+                        // the touch areas stay apart, so a tap on the download button's edge still downloads.
+                        IconButton(onClick = onToggleComplete, modifier = Modifier.size(RowControlSize)) {
+                            Box(Modifier.offset(x = (-6).dp)) { CompleteGlyph("Mark complete") }
                         }
                     }
                 }
