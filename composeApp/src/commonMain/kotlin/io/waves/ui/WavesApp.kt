@@ -143,6 +143,9 @@ class AppState(deps: AppDependencies, scope: kotlinx.coroutines.CoroutineScope) 
     /** Light, dark, or as the device is set (Settings → Theme). */
     val theme: StateFlow<ThemeMode> = deps.settings.settings.map { it.theme }.distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, deps.settings.settings.value.theme)
+    /** Whether lists come to rest with a row lined up at the top (Settings → Snap list rows). */
+    val snapListRows: StateFlow<Boolean> = deps.settings.settings.map { it.snapListRows }.distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, deps.settings.settings.value.snapListRows)
     val playlistColors = PlaylistColors(deps.artworkColors).also { it.start(scope, deps.library.subscriptions) }
     val playback = PlaybackController(
         deps.player, deps.library, deps.deviceId, scope, deps.onLocalChange, settings = deps.settings.settings,
@@ -245,7 +248,11 @@ fun WavesApp(deps: AppDependencies, app: AppState = remember(deps) { AppState(de
     }
 
     val theme by app.theme.collectAsState()
-    WavesTheme(app.artworkColors, theme) { CompositionLocalProvider(LocalPlaylistColors provides app.playlistColors) {
+    val snapListRows by app.snapListRows.collectAsState()
+    WavesTheme(app.artworkColors, theme) { CompositionLocalProvider(
+        LocalPlaylistColors provides app.playlistColors,
+        LocalSnapListRows provides snapListRows,
+    ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val isLandscape = maxWidth > maxHeight
             val inset = contentInset(maxWidth, isLandscape)

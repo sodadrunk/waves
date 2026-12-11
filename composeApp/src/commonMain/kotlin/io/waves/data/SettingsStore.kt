@@ -18,6 +18,7 @@ import kotlinx.serialization.Serializable
  * @param episodeCaching when a whole episode is cached a minute into listening: on any network, only over Wi-Fi (or
  *   a cable), or never.
  * @param theme light or dark, or as the device is set.
+ * @param snapListRows whether a scrolled list comes to rest with a row lined up under its top divider.
  */
 @Serializable
 data class UserSettings(
@@ -31,6 +32,7 @@ data class UserSettings(
     val deleteDownloadsAfterDays: Int? = null,
     val episodeCaching: EpisodeCaching = EpisodeCaching.AnyNetwork,
     val theme: ThemeMode = ThemeMode.System,
+    val snapListRows: Boolean = true,
 ) {
     /** [country], or the device region when it follows the device. */
     val effectiveCountry: String get() = country ?: deviceRegion()

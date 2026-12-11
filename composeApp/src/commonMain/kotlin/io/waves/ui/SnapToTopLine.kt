@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -22,6 +23,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+/** Whether lists come to rest where they snap to at all (Settings → Snap list rows): rows, genres, a show's header. */
+internal val LocalSnapListRows = staticCompositionLocalOf { true }
 
 /**
  * Once [state] comes to rest with a row's top (where its divider is drawn) just above or below the list's top divider,
@@ -67,6 +71,8 @@ internal fun SnapToTopLine(
     reach: Dp = SnapReach,
     uncover: () -> Float? = { null },
 ) {
+    // Every snap goes through here, so the setting covers them all: Home, Discover and a show's page with its header.
+    if (!LocalSnapListRows.current) return
     val reachPx = with(LocalDensity.current) { reach.toPx() }
     val gesture = LocalWheelGesture.current
     LaunchedEffect(Unit) {

@@ -75,6 +75,7 @@ class SettingsState(
 
     fun setEpisodeCaching(caching: io.waves.data.EpisodeCaching) = edit { it.copy(episodeCaching = caching) }
     fun setTheme(theme: io.waves.data.ThemeMode) = edit { it.copy(theme = theme) }
+    fun setSnapListRows(snap: Boolean) = edit { it.copy(snapListRows = snap) }
 
     fun setAutoDeleteDownloads(enabled: Boolean) = edit { it.withDeleteAfterDays(if (enabled) 0 else UserSettings.NEVER) }
 

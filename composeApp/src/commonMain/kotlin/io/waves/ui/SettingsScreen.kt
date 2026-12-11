@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -263,6 +264,14 @@ private fun AppearanceSettings(state: SettingsState, settings: UserSettings) {
             selectedLabel = null,
             label = ::themeLabel,
             onSelect = state::setTheme,
+        )
+        RowDivider()
+        ToggleRow(
+            icon = Icons.Default.VerticalAlignTop,
+            title = "Snap list rows",
+            subtitle = "Lists stop scrolling with a row lined up at the top",
+            checked = settings.snapListRows,
+            onChange = state::setSnapListRows,
         )
     }
 }
