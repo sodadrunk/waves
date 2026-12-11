@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -274,7 +275,8 @@ fun EpisodeItem(
                     // A stream on air has nothing to download and no end to mark it played at.
                     if (!row.live) downloadControl?.invoke(Modifier.size(RowControlSize))
                     if (onToggleComplete != null && !row.played && !row.live) {
-                        IconButton(onClick = onToggleComplete, modifier = Modifier.size(RowControlSize)) {
+                        // A little closer to the download button than their touch areas would set it.
+                        IconButton(onClick = onToggleComplete, modifier = Modifier.offset(x = (-6).dp).size(RowControlSize)) {
                             CompleteGlyph("Mark complete")
                         }
                     }
