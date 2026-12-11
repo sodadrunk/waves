@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoDelete
 import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Public
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.waves.BuildInfo
 import io.waves.data.EpisodeCaching
+import io.waves.data.ThemeMode
 import io.waves.data.UserSettings
 import io.waves.data.deviceRegion
 import io.waves.platformName
@@ -86,6 +88,7 @@ fun SettingsScreen(state: SettingsState, deviceId: String, downloads: DownloadsS
             PlaybackSettings(state, ui.settings)
             DiscoverSettings(state, ui.settings)
             if (downloads != null) DownloadSettings(downloads, state, ui.settings)
+            AppearanceSettings(state, ui.settings)
             AboutSettings(deviceId, updates)
         }
     }
@@ -246,6 +249,28 @@ internal fun formatBytes(bytes: Long): String {
     }
     val shown = if (unit > 0 && value < 10) ((value * 10).toLong() / 10.0).toString() else value.toLong().toString()
     return "$shown ${units[unit]}"
+}
+
+@Composable
+private fun AppearanceSettings(state: SettingsState, settings: UserSettings) {
+    SettingsGroup("Appearance") {
+        ChoiceRow(
+            icon = Icons.Default.DarkMode,
+            title = "Theme",
+            subtitle = themeLabel(settings.theme),
+            options = ThemeMode.entries,
+            selected = settings.theme,
+            selectedLabel = null,
+            label = ::themeLabel,
+            onSelect = state::setTheme,
+        )
+    }
+}
+
+private fun themeLabel(theme: ThemeMode): String = when (theme) {
+    ThemeMode.System -> "Device default"
+    ThemeMode.Light -> "Light"
+    ThemeMode.Dark -> "Dark"
 }
 
 private fun cachingLabel(caching: EpisodeCaching): String = when (caching) {

@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,7 +122,8 @@ internal fun MenuBar(
                     MacPopoverSpaces.onSpaceChanged = null
                 }
             }
-            WavesTheme(app.artworkColors) {
+            val theme by app.theme.collectAsState()
+            WavesTheme(app.artworkColors, theme) {
                 CompositionLocalProvider(LocalWheelGesture provides (wheelGesture ?: NoWheelGesture)) {
                     MenuBarPanel(
                         app,

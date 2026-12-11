@@ -19,6 +19,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
+import io.waves.data.ThemeMode
 import io.waves.player.JavaFxRuntime
 import io.waves.player.MacNowPlaying
 import io.waves.player.currentCoverArt
@@ -162,6 +163,11 @@ fun main() {
             state = windowState,
         ) {
             LaunchedEffect(window) { mainWindow = window }
+            // The title bar in the app's light or dark, which may not be the system's.
+            session?.let { s ->
+                val theme by s.state.theme.collectAsState()
+                LaunchedEffect(window, theme) { window.setAppearance(theme) }
+            }
             LaunchedEffect(windowState) {
                 snapshotFlow { floatingSize() }
                     .filterNotNull()
@@ -195,4 +201,17 @@ fun main() {
     }
     shutdown()
     exitProcess(0)
+}
+
+/**
+ * macOS draws the window's title bar light or dark as [theme] says. An appearance name it doesn't know (the empty
+ * one) clears the window's own, so it follows the system again.
+ */
+private fun ComposeWindow.setAppearance(theme: ThemeMode) {
+    val name = when (theme) {
+        ThemeMode.System -> ""
+        ThemeMode.Light -> "NSAppearanceNameAqua"
+        ThemeMode.Dark -> "NSAppearanceNameDarkAqua"
+    }
+    rootPane.putClientProperty("apple.awt.windowAppearance", name)
 }

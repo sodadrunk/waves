@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
  *   same: [DEFAULT_DELETE_AFTER_DAYS]).
  * @param episodeCaching when a whole episode is cached a minute into listening: on any network, only over Wi-Fi (or
  *   a cable), or never.
+ * @param theme light or dark, or as the device is set.
  */
 @Serializable
 data class UserSettings(
@@ -29,6 +30,7 @@ data class UserSettings(
     val syncEnabled: Boolean = true,
     val deleteDownloadsAfterDays: Int? = null,
     val episodeCaching: EpisodeCaching = EpisodeCaching.AnyNetwork,
+    val theme: ThemeMode = ThemeMode.System,
 ) {
     /** [country], or the device region when it follows the device. */
     val effectiveCountry: String get() = country ?: deviceRegion()
@@ -48,6 +50,10 @@ data class UserSettings(
 /** When whole episodes are cached while listening ([UserSettings.episodeCaching]). */
 @Serializable
 enum class EpisodeCaching { AnyNetwork, WifiOnly, Never }
+
+/** The app's light or dark look ([UserSettings.theme]): as the device is set, or always one. */
+@Serializable
+enum class ThemeMode { System, Light, Dark }
 
 /** Persistent [UserSettings]. [settings] always holds the current value (loaded at construction). */
 interface SettingsStore {

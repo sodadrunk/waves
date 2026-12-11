@@ -74,6 +74,7 @@ class SettingsState(
     fun setSkipForwardSeconds(seconds: Int) = edit { it.copy(skipForwardSeconds = seconds.coerceIn(1, 600)) }
 
     fun setEpisodeCaching(caching: io.waves.data.EpisodeCaching) = edit { it.copy(episodeCaching = caching) }
+    fun setTheme(theme: io.waves.data.ThemeMode) = edit { it.copy(theme = theme) }
 
     fun setAutoDeleteDownloads(enabled: Boolean) = edit { it.withDeleteAfterDays(if (enabled) 0 else UserSettings.NEVER) }
 

@@ -2,8 +2,13 @@ package io.waves
 
 import android.app.Activity
 import android.app.Application
+import android.app.UiModeManager
+import android.os.Build
 import android.os.Bundle
+import io.waves.data.ThemeMode
 import io.waves.refresh.AndroidRefresh
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -26,6 +31,7 @@ class WavesApplication : Application() {
         super.onCreate()
         graph = createAndroidAppGraph(this)
         graph.start()
+        followThemeSetting()
         // Background feed refresh (WorkManager) sharing the app's database and cached HTTP client.
         AndroidRefresh.init(this, library = graph.library, feeds = graph.feeds)
         AndroidRefresh.refresher(this).onEpisodesAbsent = graph::noteEpisodesAbsent
@@ -51,5 +57,24 @@ class WavesApplication : Application() {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
+    }
+
+    /**
+     * Android 12+ keeps the app's own night mode (Settings → Theme), so the starting window, the system bars and the
+     * app's resources are in it too, not just what Compose draws. Earlier versions go by the device's.
+     */
+    private fun followThemeSetting() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val uiModes = getSystemService(UiModeManager::class.java) ?: return
+        graph.appScope.launch {
+            graph.settings.settings.map { it.theme }.distinctUntilChanged().collect { theme ->
+                val mode = when (theme) {
+                    ThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
+                    ThemeMode.Light -> UiModeManager.MODE_NIGHT_NO
+                    ThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
+                }
+                uiModes.setApplicationNightMode(mode)
+            }
+        }
     }
 }

@@ -57,6 +57,7 @@ import io.waves.data.LibraryRepository
 import io.waves.model.Episode
 import io.waves.model.EpisodeId
 import io.waves.model.HistoryEntry
+import io.waves.data.ThemeMode
 import io.waves.model.Podcast
 import io.waves.offline.offlinePlayableIds
 import io.waves.sync.ShowSettingsRecord
@@ -82,19 +83,51 @@ private val LightColors = lightColorScheme(
     secondary = Color(0xFF5F7A91), secondaryContainer = Color(0xFFDCE7F2), onSecondaryContainer = Color(0xFF1A3347),
     tertiary = Color(0xFFB0476A),
 )
+/**
+ * Google's dark greys with its light blue accent, as Google Podcasts had them: a neutral #202124 ground, surfaces a
+ * step lighter at each level, off-white text with grey for what's secondary, and no blue cast on raised surfaces.
+ */
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFA8D1FF), onPrimary = Color(0xFF00325A),
-    primaryContainer = Color(0xFF1F4A70), onPrimaryContainer = Color(0xFFD6E8FA),
-    secondary = Color(0xFFBACADB), secondaryContainer = Color(0xFF37495A), onSecondaryContainer = Color(0xFFDCE7F2),
-    tertiary = Color(0xFFFFB0C8),
+    primary = Color(0xFF8AB4F8), onPrimary = Color(0xFF202124),
+    // The blue at about a quarter strength over the ground.
+    primaryContainer = Color(0xFF394457), onPrimaryContainer = Color(0xFFD2E3FC),
+    inversePrimary = Color(0xFF1A73E8),
+    secondary = Color(0xFFBDC1C6), onSecondary = Color(0xFF202124),
+    secondaryContainer = Color(0xFF3C4043), onSecondaryContainer = Color(0xFFE8EAED),
+    tertiary = Color(0xFFF6AEA9), onTertiary = Color(0xFF202124),
+    tertiaryContainer = Color(0xFF5C3B39), onTertiaryContainer = Color(0xFFFAD2CF),
+    background = Color(0xFF202124), onBackground = Color(0xFFE8EAED),
+    surface = Color(0xFF202124), onSurface = Color(0xFFE8EAED),
+    surfaceVariant = Color(0xFF3C4043), onSurfaceVariant = Color(0xFF9AA0A6),
+    surfaceTint = Color(0xFFE8EAED),
+    surfaceDim = Color(0xFF1A1B1E), surfaceBright = Color(0xFF3C4043),
+    surfaceContainerLowest = Color(0xFF17181A), surfaceContainerLow = Color(0xFF28292C),
+    surfaceContainer = Color(0xFF2D2E31), surfaceContainerHigh = Color(0xFF303134),
+    surfaceContainerHighest = Color(0xFF3C4043),
+    inverseSurface = Color(0xFFE8EAED), inverseOnSurface = Color(0xFF202124),
+    outline = Color(0xFF5F6368), outlineVariant = Color(0xFF3C4043),
+    error = Color(0xFFF28B82), onError = Color(0xFF202124),
+    errorContainer = Color(0xFF5C2B29), onErrorContainer = Color(0xFFFAD2CF),
 )
 
-/** @param artworkColors where colours picked from cover art are kept (see [rememberArtworkSeed]). */
+/**
+ * @param artworkColors where colours picked from cover art are kept (see [rememberArtworkSeed]).
+ * @param theme light, dark, or as the device is set.
+ */
 @Composable
-fun WavesTheme(artworkColors: ArtworkColorStore = LocalArtworkColors.current, content: @Composable () -> Unit) {
+fun WavesTheme(
+    artworkColors: ArtworkColorStore = LocalArtworkColors.current,
+    theme: ThemeMode = ThemeMode.System,
+    content: @Composable () -> Unit,
+) {
+    val dark = when (theme) {
+        ThemeMode.System -> isSystemInDarkTheme()
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
     CompositionLocalProvider(LocalArtworkColors provides artworkColors) {
         MaterialTheme(
-            colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+            colorScheme = if (dark) DarkColors else LightColors,
             typography = AppTypography,
             content = content,
         )
@@ -107,6 +140,9 @@ private val AppTypography = appTypography()
 class AppState(deps: AppDependencies, scope: kotlinx.coroutines.CoroutineScope) {
     val navigator = Navigator()
     val artworkColors = deps.artworkColors
+    /** Light, dark, or as the device is set (Settings → Theme). */
+    val theme: StateFlow<ThemeMode> = deps.settings.settings.map { it.theme }.distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, deps.settings.settings.value.theme)
     val playlistColors = PlaylistColors(deps.artworkColors).also { it.start(scope, deps.library.subscriptions) }
     val playback = PlaybackController(
         deps.player, deps.library, deps.deviceId, scope, deps.onLocalChange, settings = deps.settings.settings,
@@ -208,7 +244,8 @@ fun WavesApp(deps: AppDependencies, app: AppState = remember(deps) { AppState(de
         }
     }
 
-    WavesTheme(app.artworkColors) { CompositionLocalProvider(LocalPlaylistColors provides app.playlistColors) {
+    val theme by app.theme.collectAsState()
+    WavesTheme(app.artworkColors, theme) { CompositionLocalProvider(LocalPlaylistColors provides app.playlistColors) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val isLandscape = maxWidth > maxHeight
             val inset = contentInset(maxWidth, isLandscape)

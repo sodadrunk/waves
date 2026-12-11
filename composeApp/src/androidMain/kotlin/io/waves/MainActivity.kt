@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -52,6 +53,12 @@ class MainActivity : ComponentActivity() {
             askForNotificationsOnce()
             openPodcastFrom(intent)
         }
+    }
+
+    // uiMode is handled here, not by recreating: the system bars' icons are picked afresh for a changed light or dark.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableEdgeToEdge()
     }
 
     override fun onNewIntent(intent: Intent) {
