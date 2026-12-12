@@ -412,7 +412,7 @@ private const val TopAccent = 0.2f
 private const val TopAlpha = 0.3f
 
 /** How long the slower rows take to roll on by one wave. */
-private const val WaveRollMillis = 2000
+private const val WaveRollMillis = 1200
 
 
 
