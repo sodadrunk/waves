@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
@@ -60,10 +61,12 @@ import io.waves.model.HistoryEntry
 import io.waves.data.ThemeMode
 import io.waves.model.Podcast
 import io.waves.offline.offlinePlayableIds
+import io.waves.refresh.NewEpisodeAnnouncer
 import io.waves.sync.ShowSettingsRecord
 import io.waves.youtube.YoutubeChannels
 import io.waves.youtube.YoutubeUrls
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +78,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private val LightColors = lightColorScheme(
@@ -178,6 +182,7 @@ class AppState(deps: AppDependencies, scope: kotlinx.coroutines.CoroutineScope) 
         onEpisodesAbsent = deps.onEpisodesAbsent,
         hiddenFeeds = deps.library.showSettings.map { m -> m.values.filterNot { it.inHome }.mapTo(HashSet()) { it.feedUrl } }
             .distinctUntilChanged(),
+        refresher = deps.refresher,
     )
     /** Streams on air from followed YouTube channels; none without [AppDependencies.youtube]. */
     val liveNow = LiveNowState(
@@ -272,6 +277,8 @@ fun WavesApp(deps: AppDependencies, app: AppState = remember(deps) { AppState(de
             val coverOrigins = remember { CoverOrigins() }
             val atRoot = nav.content is Screen.Root
             val homeShown = atRoot && nav.currentTab == Tab.Home
+            // The full player covers Home without taking its place under it.
+            HomeInViewEffect(homeShown && !expanded, deps.newEpisodes)
             // Re-sort Home once it is off screen (after the transition away), never while it is visible.
             LaunchedEffect(homeShown) {
                 if (!homeShown) {
@@ -664,3 +671,36 @@ internal const val STARTUP_SETTLE_MS = 1_500L
 
 /** The longest that work waits for Home to have its rows: it goes ahead even if they never come. */
 internal const val STARTUP_WAIT_MS = 10_000L
+
+/**
+ * Tells [announcer] while Home is in front of the listener, where it shows what's new itself: no notifications for
+ * that meanwhile, and after a moment's look (not a glimpse on the way to another screen) the ones already up are
+ * taken down.
+ *
+ * On its own so that the window's focus, which every menu and dialog takes and gives back, is read here and not by
+ * the whole app above.
+ */
+@Composable
+private fun HomeInViewEffect(homeShown: Boolean, announcer: NewEpisodeAnnouncer?) {
+    if (announcer == null) return
+    val inView = homeShown && LocalWindowInfo.current.isWindowFocused
+    DisposableEffect(announcer, inView) {
+        announcer.homeInView = inView
+        onDispose { announcer.homeInView = false }
+    }
+    LaunchedEffect(announcer, inView) {
+        if (inView) {
+            delay(HOME_SEEN_MS)
+            try {
+                withContext(Dispatchers.Default) { announcer.seen() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Still unseen, as far as the announcer knows: the next time Home comes into view.
+            }
+        }
+    }
+}
+
+/** How long Home is in view before what it lists counts as seen: longer than a glimpse on the way to another screen. */
+private const val HOME_SEEN_MS = 1_500L

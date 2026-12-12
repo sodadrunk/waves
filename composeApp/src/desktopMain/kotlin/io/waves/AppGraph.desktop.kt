@@ -15,6 +15,9 @@ import io.waves.player.RedirectResolver
 import io.waves.player.Mp4Header
 import io.waves.player.StreamRelay
 import io.waves.refresh.DesktopRefresh
+import io.waves.refresh.MacIdle
+import io.waves.refresh.PropertiesRefreshStateStore
+import io.waves.refresh.TrayRefreshNotifier
 import io.waves.data.SqlSettingsStore
 import io.waves.net.desktopOnline
 import io.waves.youtube.YoutubeMediaLocator
@@ -33,7 +36,7 @@ import java.net.URI
  * @param quitApp shuts the app down cleanly; the updater calls it before swapping in a new version.
  */
 fun createDesktopAppGraph(quitApp: () -> Unit): AppGraph {
-    // Same cache directory DesktopRefresh.createFeedRepository uses.
+    // The on-disk HTTP cache, next to the database.
     val cacheDir = File(DesktopRefresh.defaultDir(), "http-cache").apply { mkdirs() }
     val http = HttpClient(Java) { wavesDefaults(FileStorage(cacheDir)) }
     val driver = createDesktopDriver(defaultDatabaseFile())
@@ -92,5 +95,10 @@ fun createDesktopAppGraph(quitApp: () -> Unit): AppGraph {
         settings = settings,
         responseCacheDir = File(DesktopRefresh.defaultDir(), "responses").path,
         online = desktopOnline(appScope),
+        refreshState = PropertiesRefreshStateStore(DesktopRefresh.stateFile()),
+        // Banners come from the menu bar item, the cover pill.
+        notifier = TrayRefreshNotifier(MenuBarTray::forBanners),
+        // The window stays focused behind a locked screen: Home is only seen while someone is at the Mac.
+        attended = { MacIdle.attended() },
     )
 }

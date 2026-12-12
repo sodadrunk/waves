@@ -723,6 +723,21 @@ class SettingsStateTest {
     }
 
     @Test
+    fun theNewEpisodeNotificationChoiceIsStoredAndStartsAsShowsYouPlay() = runTest {
+        val auth = FakeGoogleAuth()
+        val store = InMemorySettingsStore()
+        val s = SettingsState(auth, FakeSyncService(auth), backgroundScope, store)
+        assertEquals(io.waves.data.NewEpisodeNotifications.ShowsYouPlay, store.settings.value.newEpisodes)
+        assertEquals(8, store.settings.value.summaryHour)
+
+        s.setNewEpisodeNotifications(io.waves.data.NewEpisodeNotifications.DailySummary)
+        s.setSummaryHour(30)
+        settle()
+        assertEquals(io.waves.data.NewEpisodeNotifications.DailySummary, s.state.value.settings.newEpisodes)
+        assertEquals(23, store.settings.value.summaryHour)
+    }
+
+    @Test
     fun signInSyncsAndSignOut() = runTest {
         val auth = FakeGoogleAuth()
         val sync = FakeSyncService(auth, clock = { 42 })

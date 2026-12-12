@@ -13,6 +13,8 @@ import io.waves.net.androidUnmetered
 import io.waves.offline.SqlPlaybackCache
 import io.waves.player.AndroidAudioPlayer
 import io.waves.player.PlaybackCacheBridge
+import io.waves.refresh.AndroidRefreshNotifier
+import io.waves.refresh.SharedPrefsRefreshStateStore
 import io.waves.youtube.YoutubeMediaLocator
 import io.waves.youtube.YtDlpAndroidSource
 import io.waves.sync.AndroidGoogleAuth
@@ -25,7 +27,6 @@ import java.io.File
 /** Builds the Android graph from the application context. Call on the main thread (the player requires it). */
 fun createAndroidAppGraph(context: Context): AppGraph {
     val appContext = context.applicationContext
-    // Same cache directory AndroidRefresh.createFeedRepository uses.
     val cacheDir = File(appContext.cacheDir, "feed-http-cache").apply { mkdirs() }
     val http = HttpClient(Android) { wavesDefaults(FileStorage(cacheDir)) }
     val library = createLibraryRepository(appContext)
@@ -55,5 +56,7 @@ fun createAndroidAppGraph(context: Context): AppGraph {
         online = androidOnline(appContext, appScope),
         unmetered = androidUnmetered(appContext, appScope),
         responseCacheDir = File(appContext.cacheDir, "responses").path,
+        refreshState = SharedPrefsRefreshStateStore(appContext),
+        notifier = AndroidRefreshNotifier(appContext),
     )
 }

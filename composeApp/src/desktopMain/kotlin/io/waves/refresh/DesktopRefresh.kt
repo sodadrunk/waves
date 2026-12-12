@@ -1,16 +1,6 @@
 package io.waves.refresh
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.java.Java
-import io.ktor.client.plugins.cache.HttpCache
-import io.ktor.client.plugins.cache.storage.FileStorage
-import io.waves.data.FeedFetchLog
-import io.waves.data.LibraryRepository
-import io.waves.data.SqlFeedFetchLog
-import io.waves.data.SqlLibraryRepository
 import io.waves.data.defaultDatabaseFile
-import io.waves.feed.FeedRepository
-import io.waves.youtube.YoutubeFeedRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -22,51 +12,37 @@ import java.awt.TrayIcon
 import java.io.File
 import java.util.Properties
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 
 /**
- * Desktop wiring. From `main()`:
+ * Desktop wiring. From `main()`, with the app graph's [FeedRefresher]:
  * ```
- * val refresh = DesktopRefresh.start(library)   // refreshes now, then hourly; tray notification on new episodes
- * refresh.status                                 // StateFlow<RefreshStatus> for the UI
- * refresh.refreshNow()                           // manual refresh
+ * val refresh = DesktopRefresh.start(graph.refresher, look = { ... })   // looks now, then every quarter of an hour
+ * refresh.refreshNow()                                                   // looks again at once
  * ```
  */
 object DesktopRefresh {
     /** Next to the database: `~/Library/Application Support/Waves` on macOS, `~/.waves` elsewhere (`Waves Dev`, `~/.waves-dev`, for a development build). */
     fun defaultDir(): File = defaultDatabaseFile().parentFile
 
+    /** Where [PropertiesRefreshStateStore] keeps when each feed was last refreshed. */
+    fun stateFile(): File = File(defaultDir(), "refresh-state.properties")
+
     /**
-     * Feed repository whose HTTP client keeps an on-disk HTTP cache, so unchanged feeds are revalidated with
-     * ETag / If-Modified-Since (304) instead of re-downloaded. YouTube channel feeds go through the same client.
+     * Creates and starts the scheduler: every [period] it has [refresher] fetch the feeds that are due
+     * ([FeedRefresher.refreshDue], or as [look] does it) and hands the result to [onResult].
      */
-    fun createFeedRepository(cacheDir: File = File(defaultDir(), "http-cache")): FeedRepository {
-        cacheDir.mkdirs()
-        val client = HttpClient(Java) {
-            install(HttpCache) { publicStorage(FileStorage(cacheDir)) }
-        }
-        return YoutubeFeedRepository(client)
-    }
-
-    fun createRefresher(
-        library: LibraryRepository,
-        feeds: FeedRepository = createFeedRepository(),
-        stateStore: RefreshStateStore = PropertiesRefreshStateStore(File(defaultDir(), "refresh-state.properties")),
-        fetchLog: FeedFetchLog? = (library as? SqlLibraryRepository)?.let { SqlFeedFetchLog(it.driver) },
-    ): FeedRefresher = FeedRefresher(feeds, library, stateStore, fetchLog)
-
-    /** Creates and starts the scheduler: refresh on start, then every [period]. */
     fun start(
-        library: LibraryRepository,
+        refresher: FeedRefresher,
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-        refresher: FeedRefresher = createRefresher(library),
-        notifier: RefreshNotifier? = null,
-        period: Duration = 1.hours,
+        onResult: suspend (RefreshResult) -> Unit = {},
+        period: Duration = 15.minutes,
         enabled: Flow<Boolean> = flowOf(true),
         initiallyEnabled: Boolean = true,
+        look: suspend () -> RefreshResult = { refresher.refreshDue() },
     ): RefreshScheduler = RefreshScheduler(
-        refresher, scope, notifier, period,
-        enabled = enabled, initiallyEnabled = initiallyEnabled,
+        refresher, scope, onResult, period,
+        enabled = enabled, initiallyEnabled = initiallyEnabled, look = look,
     ).also { it.start() }
 }
 
@@ -103,21 +79,25 @@ class PropertiesRefreshStateStore(private val file: File) : RefreshStateStore {
 /**
  * Desktop notification through the AWT system tray (macOS shows these as Notification Center banners), posted from
  * the menu bar item [icon] hands over (the cover pill), so Waves keeps a single item in the menu bar. With no item to
- * post from (null), there is no banner.
+ * post from (null), there is no banner. A banner can't be shown quietly, so quiet episodes get none.
  */
 class TrayRefreshNotifier(private val icon: () -> TrayIcon?) : RefreshNotifier {
-    override fun notifyNewEpisodes(updates: List<PodcastUpdate>) {
+    override fun notifyNewEpisodes(updates: List<PodcastUpdate>, quiet: Boolean) {
+        if (updates.isEmpty() || quiet) return
+        if (updates.size > MAX_INDIVIDUAL) return notifySummary(updates)
+        banners(updates.map { RefreshText.title(it) to RefreshText.body(it) })
+    }
+
+    override fun notifySummary(updates: List<PodcastUpdate>) {
         if (updates.isEmpty()) return
+        banners(listOf(RefreshText.summary(updates).replaceFirstChar { it.uppercase() } to RefreshText.podcasts(updates)))
+    }
+
+    private fun banners(messages: List<Pair<String, String>>) {
         EventQueue.invokeLater {
             runCatching {
                 val tray = icon() ?: return@runCatching
-                if (updates.size > MAX_INDIVIDUAL) {
-                    tray.displayMessage("New episodes", RefreshText.summary(updates), TrayIcon.MessageType.INFO)
-                } else {
-                    updates.forEach {
-                        tray.displayMessage(RefreshText.title(it), RefreshText.body(it), TrayIcon.MessageType.INFO)
-                    }
-                }
+                messages.forEach { (title, text) -> tray.displayMessage(title, text, TrayIcon.MessageType.INFO) }
             }
         }
     }

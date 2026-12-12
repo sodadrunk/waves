@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -14,22 +15,29 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 
 /**
- * In-process refresh loop (used on desktop; Android uses WorkManager): refreshes on [start] after
- * [initialDelay], then every [period], and on [refreshNow]. New episodes go to [notifier].
+ * In-process refresh loop (used on desktop; Android uses WorkManager): on [start] after [initialDelay], then every
+ * [period], and on [refreshNow], it refreshes the feeds that are due ([FeedRefresher.refreshDue]), which most times
+ * is a few of them or none. Every look's result, new episodes or not, goes to [onResult].
  * While [enabled] is false (offline mode) the loop waits and nothing is fetched.
+ *
+ * A look under way when the loop is stopped or [enabled] turns false is cut short with it, and the episodes it had
+ * stored by then never reach [onResult]. Where that matters, pass a [look] that runs to its end whoever waits for it.
  */
 class RefreshScheduler(
     val refresher: FeedRefresher,
     private val scope: CoroutineScope,
-    private val notifier: RefreshNotifier? = null,
-    private val period: Duration = 1.hours,
+    private val onResult: suspend (RefreshResult) -> Unit = {},
+    private val period: Duration = 15.minutes,
     private val initialDelay: Duration = Duration.ZERO,
     enabled: Flow<Boolean> = flowOf(true),
     initiallyEnabled: Boolean = true,
+    /** One look for due feeds. */
+    private val look: suspend () -> RefreshResult = { refresher.refreshDue() },
 ) {
     val status: StateFlow<RefreshStatus> get() = refresher.status
 
@@ -69,7 +77,7 @@ class RefreshScheduler(
         job = null
     }
 
-    /** Refresh as soon as possible (restarts the period when the loop is running). No-op while disabled. */
+    /** Looks for due feeds as soon as possible (restarts the period when the loop is running). No-op while disabled. */
     fun refreshNow() {
         if (!enabledState.value) return
         if (job?.isActive == true) now.trySend(Unit) else scope.launch { runOnce() }
@@ -77,8 +85,9 @@ class RefreshScheduler(
 
     private suspend fun runOnce() {
         try {
-            val result = refresher.refreshAll()
-            if (result.updates.isNotEmpty()) notifier?.notifyNewEpisodes(result.updates)
+            val result = look()
+            // Handed on even if the loop is stopped just now: what was stored is no longer new for the next look.
+            withContext(NonCancellable) { onResult(result) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

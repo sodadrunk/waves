@@ -26,6 +26,11 @@ ORDER BY publishedAt IS NULL, publishedAt DESC, title;
 byId:
 SELECT * FROM episode WHERE feedUrl = ? AND guid = ?;
 
+-- A show's rhythm, without reading its episodes.
+newestDates:
+SELECT publishedAt FROM episode WHERE feedUrl = ? AND publishedAt IS NOT NULL
+ORDER BY publishedAt DESC LIMIT ?;
+
 -- From sync: a device that already has the episode keeps its own copy (fillDuration still gives it a length it lacks).
 insertIfAbsent:
 INSERT OR IGNORE INTO episode(feedUrl, guid, title, audioUrl, publishedAt, durationSeconds, description, artworkUrl)

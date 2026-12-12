@@ -21,6 +21,7 @@ import io.waves.youtube.YoutubeUrls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,8 +68,18 @@ class SqlLibraryRepository(
     override val subscriptions: Flow<List<Podcast>> =
         podcasts.subscribed(::podcastFromColumns).asFlow().mapToList(ioContext)
 
+    override val subscribedAt: Flow<Map<String, Long>> =
+        podcasts.subscribed { feedUrl, _, _, _, _, _, _, updatedAt -> feedUrl to updatedAt }.asFlow().mapToList(ioContext)
+            .map { rows -> rows.mapNotNull { (feedUrl, at) -> at?.let { feedUrl to it } }.toMap() }
+            // The podcast table is written with every feed's metadata, which changes none of this.
+            .distinctUntilChanged()
+
     override fun episodes(feedUrl: String): Flow<List<Episode>> =
         episodesQ.byFeed(feedUrl).asFlow().mapToList(ioContext).mapList { it.toModel() }
+
+    override suspend fun newestPublishDates(feedUrl: String, limit: Int): List<Long> = withContext(ioContext) {
+        episodesQ.newestDates(feedUrl, limit.toLong()).executeAsList()
+    }
 
     override fun progress(episodeId: EpisodeId): Flow<PlaybackProgress?> =
         progressQ.byId(episodeId.feedUrl, episodeId.guid).asFlow().mapToOneOrNull(ioContext).map { it?.toModel() }

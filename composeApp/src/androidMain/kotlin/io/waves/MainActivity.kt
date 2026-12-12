@@ -25,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import io.waves.model.Podcast
 import io.waves.refresh.AndroidRefresh
 import io.waves.ui.Screen
+import io.waves.ui.Tab
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -66,8 +67,14 @@ class MainActivity : ComponentActivity() {
         openPodcastFrom(intent)
     }
 
-    /** "New episodes" notification tap: open that podcast's page. */
+    /** "New episodes" notification tap: open that podcast's page, or Home for a notification of several. */
     private fun openPodcastFrom(intent: Intent?) {
+        if (intent?.getBooleanExtra(AndroidRefresh.EXTRA_SHOW_HOME, false) == true) {
+            intent.removeExtra(AndroidRefresh.EXTRA_SHOW_HOME) // not again on recreation
+            val graph = (application as WavesApplication).graph
+            lifecycleScope.launch { graph.session.filterNotNull().first().state.navigator.select(Tab.Home) }
+            return
+        }
         val feedUrl = intent?.getStringExtra(AndroidRefresh.EXTRA_FEED_URL) ?: return
         intent.removeExtra(AndroidRefresh.EXTRA_FEED_URL) // don't reopen on recreation
         val graph = (application as WavesApplication).graph

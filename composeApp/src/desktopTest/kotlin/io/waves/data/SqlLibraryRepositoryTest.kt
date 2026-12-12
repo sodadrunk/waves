@@ -44,6 +44,28 @@ class SqlLibraryRepositoryTest {
         publishedAtEpochMs = at, durationSeconds = seconds,
     )
 
+    @Test fun followTimesAreKeptForFollowedShowsOnly() = runBlocking<Unit> {
+        repo.subscribe(podcast("https://a/feed", "A"))
+        now = 5_000
+        repo.subscribe(podcast("https://b/feed", "B"))
+        repo.rememberPodcast(podcast("https://c/feed", "Not followed"))
+        assertEquals(mapOf("https://a/feed" to 1_000L, "https://b/feed" to 5_000L), repo.subscribedAt.first())
+
+        now = 9_000
+        repo.unsubscribe("https://a/feed")
+        assertEquals(mapOf("https://b/feed" to 5_000L), repo.subscribedAt.first())
+    }
+
+    @Test fun newestPublishDatesAreTheFeedsOwnNewestFirstWithoutTheUndated() = runBlocking<Unit> {
+        fun e(feed: String, guid: String, at: Long?) = Episode(guid, feed, guid, "$feed/$guid.mp3", publishedAtEpochMs = at)
+        repo.upsertEpisodes("https://a/feed", listOf(e("https://a/feed", "g1", 10), e("https://a/feed", "g2", 30), e("https://a/feed", "g3", null), e("https://a/feed", "g4", 20)))
+        repo.upsertEpisodes("https://b/feed", listOf(e("https://b/feed", "g1", 99)))
+
+        assertEquals(listOf(30L, 20L), repo.newestPublishDates("https://a/feed", 2))
+        assertEquals(listOf(30L, 20L, 10L), repo.newestPublishDates("https://a/feed", 11))
+        assertEquals(emptyList(), repo.newestPublishDates("https://none/feed", 11))
+    }
+
     @Test fun followedLiveArchiveEpisodesGoOutWithSync() = runBlocking<Unit> {
         repo.subscribe(podcast(live, "Example · Lived"))
         repo.upsertEpisodes(live, listOf(stream("liveStream1", 2), stream("liveStream0", 1)))

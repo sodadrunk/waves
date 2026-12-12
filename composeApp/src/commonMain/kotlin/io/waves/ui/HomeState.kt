@@ -14,9 +14,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,8 +28,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
@@ -56,8 +51,8 @@ data class HomeUiState(
 /**
  * Home: a shelf of subscribed shows plus a personalised "Up next" list ranked by [UpNextRanking] (which also
  * carries every unplayed download), with
- * refresh-all (fetch each feed's recent episodes, upsert them). Refreshes automatically once if subscriptions exist but
- * no episodes are stored yet (e.g. subscriptions that just arrived through sync).
+ * refresh-all (fetch each feed's recent episodes, upsert them: [FeedRefresher.refreshAll]). Refreshes automatically
+ * once if subscriptions exist but no episodes are stored yet (e.g. subscriptions that just arrived through sync).
  *
  * While [offline] is true, "Up next" keeps only episodes with a completed download or a fully cached file, and
  * refresh-all does nothing (feeds are fetched again once offline mode is off).
@@ -90,7 +85,15 @@ class HomeState(
      * re-ranking every episode on each would stutter the pull's spinner.
      */
     private val workContext: CoroutineContext = Dispatchers.Default,
+    /**
+     * Fetches the feeds for [refreshAll]. The app passes the one its background refresh uses, so a pull also sets
+     * when each feed is next due; by default one of this state's own, over [feeds] and [library].
+     */
+    refresher: FeedRefresher? = null,
 ) {
+    private val refresher = refresher
+        ?: FeedRefresher(feeds, library, concurrency = parallelism.coerceAtLeast(1)).also { it.onEpisodesAbsent = onEpisodesAbsent }
+
     private val refreshing = MutableStateFlow(false)
     private val error = MutableStateFlow<String?>(null)
     private val orderEpoch = MutableStateFlow(0)
@@ -204,35 +207,15 @@ class HomeState(
         error.value = null
         scope.launch {
             try {
-                val podcasts = library.subscriptions.first()
-                val gate = Semaphore(parallelism.coerceAtLeast(1))
-                val failures = coroutineScope {
-                    podcasts.map { podcast ->
-                        async {
-                            gate.withPermit {
-                                try {
-                                    val absent = withContext(workContext) {
-                                        val feed = feeds.fetchLatest(podcast.feedUrl)
-                                        val known = if (feed.isComplete) {
-                                            library.episodes(podcast.feedUrl).first().mapTo(HashSet()) { it.guid }
-                                        } else emptySet()
-                                        library.upsertEpisodes(podcast.feedUrl, feed.episodes)
-                                        FeedRefresher.absentEpisodeIds(podcast.feedUrl, known, feed.episodes, feed.isComplete)
-                                    }
-                                    onEpisodesAbsent(absent)
-                                    null
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    podcast.title
-                                }
-                            }
-                        }
-                    }.awaitAll().filterNotNull()
+                val result = withContext(workContext) { refresher.refreshAll() }
+                if (result.failures.isNotEmpty()) {
+                    val titles = library.subscriptions.first().associate { it.feedUrl to it.title }
+                    error.value = "Couldn't refresh: " + result.failures.joinToString(", ") { titles[it.feedUrl] ?: it.feedUrl }
                 }
-                if (failures.isNotEmpty()) {
-                    error.value = "Couldn't refresh: " + failures.joinToString(", ")
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error.value = "Couldn't refresh: " + (e.message ?: e::class.simpleName ?: "error")
             } finally {
                 refreshing.value = false
                 releaseOrder()

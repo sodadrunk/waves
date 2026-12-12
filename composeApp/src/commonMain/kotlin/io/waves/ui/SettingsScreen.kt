@@ -27,7 +27,9 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.waves.BuildInfo
 import io.waves.data.EpisodeCaching
+import io.waves.data.NewEpisodeNotifications
 import io.waves.data.ThemeMode
 import io.waves.data.UserSettings
 import io.waves.data.deviceRegion
@@ -87,6 +90,7 @@ fun SettingsScreen(state: SettingsState, deviceId: String, downloads: DownloadsS
         ) {
             SyncSettings(state, ui)
             PlaybackSettings(state, ui.settings)
+            NotificationSettings(state, ui.settings)
             DiscoverSettings(state, ui.settings)
             if (downloads != null) DownloadSettings(downloads, state, ui.settings)
             AppearanceSettings(state, ui.settings)
@@ -183,6 +187,70 @@ private fun PlaybackSettings(state: SettingsState, settings: UserSettings) {
         )
     }
 }
+
+@Composable
+private fun NotificationSettings(state: SettingsState, settings: UserSettings) {
+    SettingsGroup("Notifications", footer = "A show with its bell off never notifies.") {
+        ChoiceRow(
+            icon = Icons.Default.Notifications,
+            title = "New episodes",
+            subtitle = newEpisodesNote(settings.newEpisodes, settings.summaryHour),
+            options = NewEpisodeNotifications.entries,
+            selected = settings.newEpisodes,
+            selectedLabel = newEpisodesShortLabel(settings.newEpisodes),
+            label = ::newEpisodesLabel,
+            onSelect = state::setNewEpisodeNotifications,
+        )
+        if (settings.newEpisodes == NewEpisodeNotifications.DailySummary) {
+            RowDivider()
+            ChoiceRow(
+                icon = Icons.Default.Schedule,
+                title = "Summary time",
+                options = SummaryHours,
+                selected = settings.summaryHour,
+                selectedLabel = hourLabel(settings.summaryHour),
+                label = ::hourLabel,
+                onSelect = state::setSummaryHour,
+            )
+        }
+    }
+}
+
+/** The choice in the menu. */
+private fun newEpisodesLabel(choice: NewEpisodeNotifications): String = when (choice) {
+    NewEpisodeNotifications.EveryShow -> "All shows"
+    NewEpisodeNotifications.ShowsYouPlay -> "Played shows"
+    NewEpisodeNotifications.DailySummary -> "Once a day"
+    NewEpisodeNotifications.Off -> "Off"
+}
+
+/** The choice at the row's end, a word so the title keeps its line. */
+private fun newEpisodesShortLabel(choice: NewEpisodeNotifications): String = when (choice) {
+    NewEpisodeNotifications.EveryShow -> "All"
+    NewEpisodeNotifications.ShowsYouPlay -> "Played"
+    NewEpisodeNotifications.DailySummary -> "Daily"
+    NewEpisodeNotifications.Off -> "Off"
+}
+
+/**
+ * Whether a notification can be listed without a sound or a banner: Android has a channel for it, a Mac's banner is
+ * all there is, so the shows seldom played get none there.
+ */
+private val ListsQuietly = platformName.startsWith("Android")
+
+/** What the choice does, under the title. */
+private fun newEpisodesNote(choice: NewEpisodeNotifications, summaryHour: Int): String = when (choice) {
+    NewEpisodeNotifications.EveryShow -> "Every new episode, from every show"
+    NewEpisodeNotifications.ShowsYouPlay ->
+        if (ListsQuietly) "Shows you play; the rest arrive silently" else "Only the shows you play"
+    NewEpisodeNotifications.DailySummary -> "One summary a day at ${hourLabel(summaryHour)}"
+    NewEpisodeNotifications.Off -> "No new-episode notifications"
+}
+
+/** Hours of the day the daily summary can go out at. */
+private val SummaryHours = listOf(6, 7, 8, 9, 12, 17, 18, 19, 20, 21, 22)
+
+private fun hourLabel(hour: Int): String = "${hour.toString().padStart(2, '0')}:00"
 
 @Composable
 private fun DiscoverSettings(state: SettingsState, settings: UserSettings) {

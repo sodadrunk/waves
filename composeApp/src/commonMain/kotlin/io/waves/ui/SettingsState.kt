@@ -77,6 +77,12 @@ class SettingsState(
     fun setTheme(theme: io.waves.data.ThemeMode) = edit { it.copy(theme = theme) }
     fun setSnapListRows(snap: Boolean) = edit { it.copy(snapListRows = snap) }
 
+    /** How this device tells of new episodes. */
+    fun setNewEpisodeNotifications(choice: io.waves.data.NewEpisodeNotifications) = edit { it.copy(newEpisodes = choice) }
+
+    /** The hour of the day (0 to 23) the daily summary goes out at. */
+    fun setSummaryHour(hour: Int) = edit { it.copy(summaryHour = hour.coerceIn(0, 23)) }
+
     fun setAutoDeleteDownloads(enabled: Boolean) = edit { it.withDeleteAfterDays(if (enabled) 0 else UserSettings.NEVER) }
 
     fun setSyncEnabled(enabled: Boolean) = edit { it.copy(syncEnabled = enabled) }

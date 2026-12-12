@@ -6,6 +6,7 @@ import io.waves.model.HistoryEntry
 import io.waves.model.PlaybackProgress
 import io.waves.model.Podcast
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 /** Local source of truth for everything the user owns: subscriptions, episodes, progress, history. */
 interface LibraryRepository {
@@ -14,6 +15,19 @@ interface LibraryRepository {
     fun progress(episodeId: EpisodeId): Flow<PlaybackProgress?>
     val allProgress: Flow<List<PlaybackProgress>>
     val history: Flow<List<HistoryEntry>>
+
+    /**
+     * When each followed show was followed (epoch ms), by feed URL: on whichever device that was, as sync carries
+     * it. A show missing from it has no known time. Default: none known (for fakes).
+     */
+    val subscribedAt: Flow<Map<String, Long>> get() = kotlinx.coroutines.flow.flowOf(emptyMap())
+
+    /**
+     * When [feedUrl]'s newest dated episodes came out, newest first, [limit] of them at most: enough to tell a
+     * show's rhythm without loading its episodes. Default: read from [episodes].
+     */
+    suspend fun newestPublishDates(feedUrl: String, limit: Int): List<Long> =
+        episodes(feedUrl).first().mapNotNull { it.publishedAtEpochMs }.sortedDescending().take(limit)
 
     suspend fun subscribe(podcast: Podcast)
     suspend fun unsubscribe(feedUrl: String)

@@ -12,6 +12,8 @@ import io.waves.data.SqlFeedFetchLog
 import io.waves.data.SqlLibraryRepository
 import io.waves.data.SqlPlaybackSessionStore
 import io.waves.data.SqlDirectoryCacheStore
+import io.waves.data.SqlDigestStore
+import io.waves.data.SqlRefreshPlanStore
 import io.waves.data.SqlSettingsStore
 import io.waves.download.DownloadManager
 import io.waves.download.PlaybackCache as ListeningCache
@@ -25,6 +27,12 @@ import io.waves.youtube.YoutubeChannels
 import io.waves.youtube.YoutubeFeedRepository
 import io.waves.youtube.YoutubeUrls
 import io.waves.player.AudioPlayer
+import io.waves.refresh.FeedRefresher
+import io.waves.refresh.InMemoryRefreshStateStore
+import io.waves.refresh.NewEpisodeAnnouncer
+import io.waves.refresh.RefreshNotifier
+import io.waves.refresh.RefreshResult
+import io.waves.refresh.RefreshStateStore
 import io.waves.search.ApplePodcastDirectory
 import io.waves.search.CachingPodcastDirectory
 import io.waves.sync.DefaultSyncService
@@ -36,17 +44,25 @@ import io.waves.ui.AppDependencies
 import io.waves.update.GitHubReleases
 import io.waves.update.UpdateInstaller
 import io.waves.ui.AppState
+import io.waves.ui.STARTUP_SETTLE_MS
+import io.waves.ui.STARTUP_WAIT_MS
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shared Ktor setup for the one per-process [HttpClient]; the platform supplies the engine and [httpCache]
@@ -101,6 +117,12 @@ class AppGraph(
     private val unmetered: StateFlow<Boolean> = MutableStateFlow(true),
     /** Where [ResponseCache] keeps responses; null leaves it off. */
     private val responseCacheDir: String? = null,
+    /** When each feed was last refreshed, which decides what counts as a new episode. The platform's, kept on disk. */
+    refreshState: RefreshStateStore = InMemoryRefreshStateStore(),
+    /** Shows this device's "new episodes" notifications; null where there are none. */
+    notifier: RefreshNotifier? = null,
+    /** Whether someone is at the device ([NewEpisodeAnnouncer]); where a focused window says so already, always. */
+    attended: () -> Boolean = { true },
 ) {
     val directory = CachingPodcastDirectory(ApplePodcastDirectory(http), SqlDirectoryCacheStore(library.driver))
     val youtube = YoutubeChannels(http)
@@ -138,6 +160,21 @@ class AppGraph(
     val scheduler = SyncScheduler(
         sync, auth, appScope,
         enabled = combine(settings.settings, offline) { s, off -> s.syncEnabled && !off },
+    )
+
+    /**
+     * Fetches followed feeds for the background refresh and for Home's pull alike, each feed when it is due
+     * ([io.waves.refresh.RefreshPlan]); episodes a feed no longer lists go to [noteEpisodesAbsent].
+     */
+    val refresher = FeedRefresher(
+        feeds, library, refreshState,
+        fetchLog = SqlFeedFetchLog(library.driver),
+        plans = SqlRefreshPlanStore(library.driver),
+    ).also { it.onEpisodesAbsent = ::noteEpisodesAbsent }
+
+    /** Tells of the new episodes a background refresh finds, as Settings says. */
+    val newEpisodes = NewEpisodeAnnouncer(
+        library, { settings.settings.value }, notifier, SqlDigestStore(library.driver), attended = attended,
     )
 
     /**
@@ -194,13 +231,57 @@ class AppGraph(
                 playbackCache = playbackCache,
                 onEpisodesAbsent = ::noteEpisodesAbsent,
                 offline = offline,
+                refresher = refresher,
+                newEpisodes = newEpisodes,
             )
             _session.value = AppSession(deps, AppState(deps, appScope))
         }
     }
 
     /** App returned to the foreground. */
-    fun onForeground() = scheduler.onResume()
+    fun onForeground() {
+        scheduler.onResume()
+        refreshDueFeeds()
+    }
+
+    /**
+     * The app is in front of its user: fetches the feeds that are due, so Home is up to date without a pull. Waits
+     * for Home to have its rows up first (a cold start has the screen to put up). What it finds is told of like any
+     * look's ([lookForNewEpisodes]): not while Home is showing it, but on another screen it is news.
+     */
+    fun refreshDueFeeds() {
+        appScope.launch {
+            val home = session.filterNotNull().first().state.home
+            withTimeoutOrNull(STARTUP_WAIT_MS) { home.state.first { it.loaded } }
+            delay(STARTUP_SETTLE_MS)
+            if (offline.value) return@launch
+            try {
+                lookForNewEpisodes()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Each feed's failure is its own; anything else waits for the next look.
+            }
+        }
+    }
+
+    /**
+     * A look for new episodes: fetches the feeds that are due and tells of what they bring as Settings says
+     * ([newEpisodes]; also with nothing new, since the day's summary goes out from there). It runs in the app's
+     * scope, to its end: a caller cancelled part way (WorkManager stopping its worker) doesn't leave episodes
+     * stored, and so no longer new, that were never told of.
+     */
+    suspend fun lookForNewEpisodes(): RefreshResult = appScope.async(Dispatchers.Default) {
+        val result = refresher.refreshDue()
+        try {
+            newEpisodes.announce(result.updates)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The episodes are stored and on Home; only their notification is lost.
+        }
+        result
+    }.await()
 
     /** App went to the background: Home re-sorts now, while nobody is looking, rather than on return. */
     fun onBackground() {

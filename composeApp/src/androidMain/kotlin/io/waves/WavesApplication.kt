@@ -25,6 +25,11 @@ class WavesApplication : Application() {
     val graphOrNull: AppGraph? get() = if (::graph.isInitialized) graph else null
 
     private var startedActivities = 0
+
+    /** An activity has started in this process, which a first start has yet to see. */
+    private var wasStarted = false
+
+    /** The app went to the background and hasn't come back since. */
     private var wasBackgrounded = false
 
     override fun onCreate() {
@@ -32,14 +37,19 @@ class WavesApplication : Application() {
         graph = createAndroidAppGraph(this)
         graph.start()
         followThemeSetting()
-        // Background feed refresh (WorkManager) sharing the app's database and cached HTTP client.
-        AndroidRefresh.init(this, library = graph.library, feeds = graph.feeds)
-        AndroidRefresh.refresher(this).onEpisodesAbsent = graph::noteEpisodesAbsent
-        // Runs only with a network; FeedRefreshWorker also skips a run while the Internet is unreachable.
-        AndroidRefresh.schedule(this)
+        // Background feed refresh (WorkManager): every hour, with a connection, the feeds that are due.
+        AndroidRefresh.init(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
-                if (startedActivities++ == 0 && wasBackgrounded) graph.onForeground()
+                if (startedActivities++ > 0) return
+                // In front of its user: sync, and fetch the feeds that are due (a first start only the feeds). An
+                // activity made over for a configuration change was in front all along.
+                when {
+                    wasBackgrounded -> graph.onForeground()
+                    !wasStarted -> graph.refreshDueFeeds()
+                }
+                wasStarted = true
+                wasBackgrounded = false
             }
 
             override fun onActivityStopped(activity: Activity) {

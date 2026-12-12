@@ -12,6 +12,8 @@ import io.waves.feed.FeedRepository
 import io.waves.model.EpisodeId
 import io.waves.offline.PlaybackCache
 import io.waves.player.AudioPlayer
+import io.waves.refresh.FeedRefresher
+import io.waves.refresh.NewEpisodeAnnouncer
 import io.waves.search.PodcastDirectory
 import io.waves.search.parseApplePodcastsUrl
 import io.waves.youtube.YoutubeChannels
@@ -70,6 +72,10 @@ class AppDependencies(
     val artworkColors: ArtworkColorStore = InMemoryArtworkColorStore(),
     /** When each feed was last fetched. In memory by default. */
     val feedFetches: FeedFetchLog = InMemoryFeedFetchLog(),
+    /** The background refresh's fetcher, which Home's pull then shares. Null: Home fetches with one of its own. */
+    val refresher: FeedRefresher? = null,
+    /** Told when Home is in view, so what's listed there isn't notified of as well. Null: nothing notifies. */
+    val newEpisodes: NewEpisodeAnnouncer? = null,
 )
 
 internal fun looksLikeApplePodcastsUrl(text: String): Boolean =

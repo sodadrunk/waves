@@ -19,6 +19,9 @@ import kotlinx.serialization.Serializable
  *   a cable), or never.
  * @param theme light or dark, or as the device is set.
  * @param snapListRows whether a scrolled list comes to rest with a row lined up under its top divider.
+ * @param newEpisodes how this device tells of new episodes.
+ * @param summaryHour the hour of the day (0 to 23, local time) the daily summary of new episodes goes out at, under
+ *   [NewEpisodeNotifications.DailySummary].
  */
 @Serializable
 data class UserSettings(
@@ -33,6 +36,8 @@ data class UserSettings(
     val episodeCaching: EpisodeCaching = EpisodeCaching.AnyNetwork,
     val theme: ThemeMode = ThemeMode.System,
     val snapListRows: Boolean = true,
+    val newEpisodes: NewEpisodeNotifications = NewEpisodeNotifications.ShowsYouPlay,
+    val summaryHour: Int = DEFAULT_SUMMARY_HOUR,
 ) {
     /** [country], or the device region when it follows the device. */
     val effectiveCountry: String get() = country ?: deviceRegion()
@@ -46,12 +51,27 @@ data class UserSettings(
     companion object {
         const val NEVER = -1
         const val DEFAULT_DELETE_AFTER_DAYS = 7
+        const val DEFAULT_SUMMARY_HOUR = 8
     }
 }
 
 /** When whole episodes are cached while listening ([UserSettings.episodeCaching]). */
 @Serializable
 enum class EpisodeCaching { AnyNetwork, WifiOnly, Never }
+
+/**
+ * How a device tells of new episodes ([UserSettings.newEpisodes]). A show with its bell off never notifies, whichever
+ * of these is chosen.
+ *
+ * - [EveryShow]: a notification for each show with new episodes.
+ * - [ShowsYouPlay]: as [EveryShow] for the shows the listener plays ([io.waves.shows.ShowInterest.plays]); the
+ *   other shows' are listed quietly, without a sound or a banner (not shown at all where that can't be done).
+ * - [DailySummary]: nothing as they come out; one notification a day, at [UserSettings.summaryHour], for those
+ *   found since Home was last looked at.
+ * - [Off]: none.
+ */
+@Serializable
+enum class NewEpisodeNotifications { EveryShow, ShowsYouPlay, DailySummary, Off }
 
 /** The app's light or dark look ([UserSettings.theme]): as the device is set, or always one. */
 @Serializable

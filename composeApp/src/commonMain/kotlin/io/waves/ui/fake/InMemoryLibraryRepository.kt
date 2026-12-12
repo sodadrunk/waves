@@ -49,6 +49,9 @@ class InMemoryLibraryRepository(
     override val subscriptions: Flow<List<Podcast>> =
         subs.map { m -> m.values.filter { it.subscribed }.map { it.podcast } }.distinctUntilChanged()
 
+    override val subscribedAt: Flow<Map<String, Long>> =
+        subs.map { m -> m.values.filter { it.subscribed }.associate { it.podcast.feedUrl to it.updatedAtEpochMs } }.distinctUntilChanged()
+
     override fun episodes(feedUrl: String): Flow<List<Episode>> =
         episodesByFeed.map { it[feedUrl].orEmpty() }.distinctUntilChanged()
 
