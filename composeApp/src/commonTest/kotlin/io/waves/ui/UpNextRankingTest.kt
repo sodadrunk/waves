@@ -300,12 +300,104 @@ class UpNextRankingTest {
     }
 
     @Test
+    fun aShowWhoseEpisodesGetPlayedComesBeforeOneWhoseEpisodesArePassedOver() {
+        // Both weekly, followed long ago and listened to as much lately: Beta's own recent episodes, Alpha's old ones.
+        val a = (0..3).map { ep(podcastA, it, 1.0 + 7 * it) }
+        val b = (0..3).map { ep(podcastB, it, 1.0 + 7 * it) }
+        val betasPlayed = b.drop(1).map { HistoryEntry(it.id, it.title, podcastB.title, now - day, "d") }
+        val followed = mapOf(podcastA.feedUrl to now - 100 * day, podcastB.feedUrl to now - 100 * day)
+        fun first(history: List<HistoryEntry>, followedAt: Map<String, Long>) = UpNextRanking.rank(
+            listOf(podcastA, podcastB), mapOf(podcastA.feedUrl to a, podcastB.feedUrl to b), emptyMap(), history, now,
+            followedAt = followedAt,
+        ).first().row.episode
+
+        // Nothing to tell them apart: by name.
+        assertEquals(a[0], first(sessions(podcastA, 3) + sessions(podcastB, 3), emptyMap()))
+        assertEquals(b[0], first(sessions(podcastA, 3) + betasPlayed, followed))
+        // Episodes from before a show was followed aren't held against it.
+        assertEquals(a[0], first(sessions(podcastA, 3) + sessions(podcastB, 3), followed.mapValues { now - day }))
+        assertEquals(b[0], first(sessions(podcastA, 3) + sessions(podcastB, 3), followed + (podcastB.feedUrl to now - day)))
+    }
+
+    @Test
+    fun anEpisodeMarkedPlayedUnheardCountsAgainstItsShowNotForIt() {
+        val a = (0..3).map { ep(podcastA, it, 1.0 + 7 * it) }
+        val b = (0..3).map { ep(podcastB, it, 1.0 + 7 * it) }
+        fun first(played: List<PlaybackProgress>) = UpNextRanking.rank(
+            listOf(podcastA, podcastB), mapOf(podcastA.feedUrl to a, podcastB.feedUrl to b),
+            played.associateBy { it.episodeId }, emptyList(), now,
+        ).first().row.episode
+
+        // Alpha's older ones swiped away without a second heard: Beta's new one comes first.
+        val marked = a.drop(1).map { PlaybackProgress(it.id, 0, 0, completed = true, updatedAtEpochMs = now - day) }
+        assertEquals(b[0], first(marked))
+        assertTrue(UpNextRanking.showAffinity(emptyList(), marked, now).isEmpty())
+        // Heard to the end, they speak for Alpha.
+        assertEquals(a[0], first(a.drop(1).map { progress(it, 1_800_000, completed = true) }))
+        // And with neither, the two are alike: by name.
+        assertEquals(a[0], first(emptyList()))
+    }
+
+    @Test
     fun shelfPutsEngagedShowsFirstThenAlphabetical() {
         val c = Podcast("https://c.example/feed", "Cee Talk")
         val shelf = UpNextRanking.orderShelf(
             listOf(c, podcastB, podcastA), emptyMap(), emptyMap(), sessions(c, 3), now,
         )
         assertEquals(listOf(c, podcastA, podcastB), shelf)
+    }
+
+    @Test
+    fun onTheShelfSomethingNewComesBeforeAFavouriteWithNothingNew() {
+        val c = Podcast("https://c.example/feed", "Cee Talk")
+        // Alpha: a favourite. Beta: played now and then, with an episode out today. Cee: silent for most of a year.
+        val a = (0..3).map { ep(podcastA, it, 2.0 + 7 * it) }
+        val b = (0..3).map { ep(podcastB, it, 0.5 + 7 * it) }
+        val episodes = mapOf(podcastA.feedUrl to a, podcastB.feedUrl to b, c.feedUrl to (0..3).map { ep(c, it, 300.0 + 7 * it) })
+        val history = sessions(podcastA, 8) + sessions(podcastB, 1, ageDays = 10.0)
+        fun shelf(vararg played: Episode) = UpNextRanking.orderShelf(
+            listOf(c, podcastA, podcastB), episodes,
+            played.map { progress(it, 1_800_000, completed = true) }.associateBy { it.episodeId }, history, now,
+        )
+
+        // Alpha's newest is played: Beta has something new, Alpha hasn't.
+        assertEquals(listOf(podcastB, podcastA, c), shelf(a[0]))
+        // Beta's played too: caught up with both, the favourite leads.
+        assertEquals(listOf(podcastA, podcastB, c), shelf(a[0], b[0]))
+        // Something new from both: the favourite's first.
+        assertEquals(listOf(podcastA, podcastB, c), shelf())
+    }
+
+    @Test
+    fun aShowWhoseNewEpisodesGoUnplayedStaysBehindOnTheShelf() {
+        val c = Podcast("https://c.example/feed", "Cee Talk")
+        // Alpha and Beta both put one out today. Alpha's go unplayed week after week; Beta's get played. Cee is a
+        // favourite with nothing new.
+        val a = (0..5).map { ep(podcastA, it, 0.5 + 7 * it) }
+        val b = (0..5).map { ep(podcastB, it, 0.5 + 7 * it) }
+        val cs = (0..5).map { ep(c, it, 3.0 + 7 * it) }
+        val played = b.drop(1).map { progress(it, 1_800_000, completed = true, ageDays = 3.0) } +
+            cs.map { progress(it, 1_800_000, completed = true, ageDays = 2.0) }
+        val shelf = UpNextRanking.orderShelf(
+            listOf(podcastA, podcastB, c), mapOf(podcastA.feedUrl to a, podcastB.feedUrl to b, c.feedUrl to cs),
+            played.associateBy { it.episodeId }, sessions(c, 4), now,
+            followedAt = listOf(podcastA, podcastB, c).associate { it.feedUrl to now - 200 * day },
+        )
+        assertEquals(listOf(podcastB, c, podcastA), shelf)
+    }
+
+    @Test
+    fun aShowJustFollowedIsAtHandOnTheShelfForItsFirstDays() {
+        // Alpha: listened to, nothing new. Beta: a series that ended long ago, never played.
+        val a = ep(podcastA, 1, 3.0)
+        val episodes = mapOf(podcastA.feedUrl to listOf(a), podcastB.feedUrl to (0..3).map { ep(podcastB, it, 400.0 + 7 * it) })
+        fun shelf(betaFollowedDaysAgo: Double) = UpNextRanking.orderShelf(
+            listOf(podcastA, podcastB), episodes,
+            mapOf(a.id to progress(a, 1_800_000, completed = true)), sessions(podcastA, 4), now,
+            followedAt = mapOf(podcastA.feedUrl to now - 300 * day, podcastB.feedUrl to now - (betaFollowedDaysAgo * day).toLong()),
+        )
+        assertEquals(listOf(podcastB, podcastA), shelf(0.5))
+        assertEquals(listOf(podcastA, podcastB), shelf(10.0))
     }
 
     @Test
@@ -368,6 +460,35 @@ class HomeUpNextStateTest {
         s.releaseOrder()
         settle()
         assertEquals(started, s.state.value.upNext.first().row.episode.id)
+    }
+
+    @Test
+    fun theShelfHoldsStillWhileListeningAndAShowMovesWhenItsNewEpisodeArrives() = runTest {
+        val day = 86_400_000L
+        val now = 100 * day
+        val library = InMemoryLibraryRepository(clock = { 0L }) // both followed long ago
+        library.subscribe(podcastA)
+        library.subscribe(podcastB)
+        // One old episode each: nothing to tell them apart, so by name.
+        val old = { p: Podcast -> episode(p, 1).copy(publishedAtEpochMs = now - 60 * day) }
+        library.upsertEpisodes(podcastA.feedUrl, listOf(old(podcastA)))
+        library.upsertEpisodes(podcastB.feedUrl, listOf(old(podcastB)))
+        val s = HomeState(library, MapFeedRepository(emptyMap()), backgroundScope, clock = { now }, workContext = EmptyCoroutineContext)
+        settle()
+        assertEquals(listOf(podcastA, podcastB), s.state.value.shelf)
+
+        // Beta is listened to: it would lead now, but not while the shelf is in view.
+        library.addHistory(HistoryEntry(old(podcastB).id, "Beta Cast #1", podcastB.title, now - 1_000, "d"))
+        settle()
+        assertEquals(listOf(podcastA, podcastB), s.state.value.shelf)
+        s.releaseOrder()
+        settle()
+        assertEquals(listOf(podcastB, podcastA), s.state.value.shelf)
+
+        // A new episode of Alpha arrives: it takes its ranked place, the front, without a release.
+        library.upsertEpisodes(podcastA.feedUrl, listOf(old(podcastA), episode(podcastA, 2).copy(publishedAtEpochMs = now - 3_600_000)))
+        settle()
+        assertEquals(listOf(podcastA, podcastB), s.state.value.shelf)
     }
 
     @Test

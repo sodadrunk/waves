@@ -34,7 +34,7 @@ import kotlin.coroutines.CoroutineContext
 data class HomeUiState(
     /** Alphabetical. */
     val subscriptions: List<Podcast> = emptyList(),
-    /** Subscriptions in shelf order, see [UpNextRanking.orderShelf]. */
+    /** Subscriptions in shelf order, see [UpNextRanking.orderShelf]; held still as [HomeState] describes. */
     val shelf: List<Podcast> = emptyList(),
     /** Personalised episode list, see [UpNextRanking.rank]. */
     val upNext: List<UpNextItem> = emptyList(),
@@ -58,9 +58,10 @@ data class HomeUiState(
  * refresh-all does nothing (feeds are fetched again once offline mode is off).
  *
  * The order on screen holds still while the user acts on it (playing, pausing, marking played): rows update in
- * place, new ones slot in at their ranked position and finished ones drop out. [releaseOrder] adopts the fresh
- * ranking; it is called while Home is off screen (another tab or screen, the app in the background) and after a
- * refresh.
+ * place, new ones slot in at their ranked position and finished ones drop out. The shelf holds still likewise: a
+ * show moves only when a new episode of it arrives (to its ranked place then), not for what is listened to
+ * meanwhile. [releaseOrder] adopts the fresh ranking of both; it is called while Home is off screen (another tab or
+ * screen, the app in the background) and after a refresh.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeState(
@@ -98,12 +99,21 @@ class HomeState(
     private val error = MutableStateFlow<String?>(null)
     private val orderEpoch = MutableStateFlow(0)
     private var shownOrder: List<EpisodeId> = emptyList()
+    private var shownShelf: List<ShelfSpot> = emptyList()
     private var shownEpoch = -1
+
+    /**
+     * A show's place on the shelf belongs to it as of its newest episode: a newer one makes it a newcomer, which
+     * takes its ranked place.
+     */
+    private data class ShelfSpot(val feedUrl: String, val newestAt: Long?)
 
     // Data, so a ranking worked out again with the same result isn't taken for a new one (and the rows aren't redrawn).
     private data class Ranked(
         val subscriptions: List<Podcast>,
         val shelf: List<Podcast>,
+        /** When each followed show's newest episode came out, by feed URL. */
+        val newestAt: Map<String, Long>,
         val upNext: List<UpNextItem>,
         val hasEpisodes: Boolean,
     )
@@ -137,9 +147,10 @@ class HomeState(
         val episodes: Map<String, List<Episode>>,
         val others: Map<Podcast, List<Episode>>,
         val hidden: Set<String>,
+        val followedAt: Map<String, Long>,
     )
 
-    private val sources = combine(library.subscriptions, episodesByFeed, otherDownloads, hiddenFeeds, ::Sources)
+    private val sources = combine(library.subscriptions, episodesByFeed, otherDownloads, hiddenFeeds, library.subscribedAt, ::Sources)
 
     /** Null while online (every stored episode is eligible). A set while offline: only those ids are listed. */
     private val playable: Flow<Set<EpisodeId>?> =
@@ -158,12 +169,14 @@ class HomeState(
             val visible = if (playable == null) listed else listed.mapValues { (_, eps) -> eps.filter { it.id in playable } }
             Ranked(
                 subscriptions = subs.sortedBy { it.title.lowercase() },
-                shelf = UpNextRanking.orderShelf(subs, subscribed, byId, history, now),
+                shelf = UpNextRanking.orderShelf(subs, subscribed, byId, history, now, src.followedAt),
+                newestAt = subscribed.mapNotNull { (url, eps) -> eps.mapNotNull { it.publishedAtEpochMs }.maxOrNull()?.let { url to it } }.toMap(),
                 upNext = UpNextRanking.rank(subs + others.keys, visible, byId, history, now, limit = upNextLimit,
                     downloaded = downloadedAt.keys, downloadedAt = downloadedAt.filterValues { it > 0 },
                     // Offline, everything that can play is listed: there's nothing else.
                     keep = playable.orEmpty(),
                     allEpisodesByFeed = listed,
+                    followedAt = src.followedAt,
                 ),
                 hasEpisodes = subscribed.values.any { it.isNotEmpty() },
             )
@@ -172,14 +185,18 @@ class HomeState(
     val state: StateFlow<HomeUiState> =
         combine(ranked, refreshing, error, offline, orderEpoch) { r, refreshing, e, off, epoch ->
             val fresh = r?.upNext.orEmpty()
-            val upNext = if (r == null || epoch != shownEpoch) fresh else keepOrder(fresh, shownOrder)
+            val held = r != null && epoch == shownEpoch
+            val upNext = if (held) keepOrder(fresh, shownOrder) { it.row.episode.id } else fresh
+            val spot = { show: Podcast -> ShelfSpot(show.feedUrl, r?.newestAt?.get(show.feedUrl)) }
+            val shelf = r?.shelf.orEmpty().let { if (held) keepOrder(it, shownShelf, spot) else it }
             if (r != null) {
                 shownOrder = upNext.map { it.row.episode.id }
+                shownShelf = shelf.map(spot)
                 shownEpoch = epoch
             }
             HomeUiState(
                 subscriptions = r?.subscriptions.orEmpty(),
-                shelf = r?.shelf.orEmpty(),
+                shelf = shelf,
                 upNext = upNext,
                 hasEpisodes = r?.hasEpisodes == true,
                 loaded = r != null,
@@ -196,7 +213,7 @@ class HomeState(
         }
     }
 
-    /** Re-sorts Up next by the current ranking. */
+    /** Re-sorts Up next and the shelf by the current ranking. */
     fun releaseOrder() {
         orderEpoch.value++
     }
@@ -241,13 +258,13 @@ class HomeState(
     fun clearError() { error.value = null }
 }
 
-/** [fresh] in the order of [shown]; episodes not shown before take their ranked index. */
-internal fun keepOrder(fresh: List<UpNextItem>, shown: List<EpisodeId>): List<UpNextItem> {
-    val byId = fresh.associateBy { it.row.episode.id }
-    val result = shown.mapNotNullTo(ArrayList(fresh.size)) { byId[it] }
+/** [fresh] in the order of [shown] (by [key]); the ones not shown before take their ranked index. */
+internal fun <T : Any, K> keepOrder(fresh: List<T>, shown: List<K>, key: (T) -> K): List<T> {
+    val byKey = fresh.associateBy(key)
+    val result = shown.mapNotNullTo(ArrayList(fresh.size)) { byKey[it] }
     val kept = shown.toSet()
     fresh.forEachIndexed { index, item ->
-        if (item.row.episode.id !in kept) result.add(index.coerceAtMost(result.size), item)
+        if (key(item) !in kept) result.add(index.coerceAtMost(result.size), item)
     }
     return result
 }

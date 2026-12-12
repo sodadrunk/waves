@@ -5,6 +5,8 @@ import io.waves.model.EpisodeId
 import io.waves.model.HistoryEntry
 import io.waves.model.PlaybackProgress
 import io.waves.model.Podcast
+import io.waves.shows.ShowCadence
+import io.waves.shows.ShowInterest
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -14,18 +16,25 @@ enum class UpNextReason { ContinueListening, New, FrequentShow, Downloaded, Late
 data class UpNextItem(val podcast: Podcast, val row: EpisodeRow, val reason: UpNextReason)
 
 /**
- * Personalised ordering for the Library: the shelf of subscribed shows and the "Up next" episode list.
- * Uses only local data: subscriptions, stored episodes, playback progress and listening history.
+ * Personalised ordering for the Library: the shelf of subscribed shows ([orderShelf]) and the "Up next" episode list
+ * ([rank]). Uses only local data: subscriptions, stored episodes, playback progress and listening history.
  *
- * - Show affinity: listening sessions (and, at half weight, completed episodes) per show, each decaying with a
- *   30-day half-life, then log-damped so a binge doesn't drown everything else.
- * - Episode score: freshness on the publish date times (1 + affinity). Freshness halves over twice the show's usual
- *   gap between episodes, between 2 and 14 days: yesterday's daily news is staler than last week's weekly.
+ * Up next:
+ *
+ * - Show affinity: listening sessions (and, at half weight, episodes heard to the end) per show, each decaying with a
+ *   30-day half-life, then log-damped so a binge doesn't drown everything else. An episode marked played unheard
+ *   adds nothing.
+ * - Play rate ([ShowInterest.playRate]): the share of the show's recent episodes that were played rather than passed
+ *   over. A show whose episodes are all played counts for up to half as much again, one whose episodes go unplayed
+ *   or get marked played unheard for down to half as much; a show with nothing to go by is left as it is.
+ * - Episode score: freshness on the publish date times (1 + affinity) times the play rate's weight. Freshness halves
+ *   over twice the show's usual gap between episodes, between 2 and 14 days: yesterday's daily news is staler than
+ *   last week's weekly.
  * - Unfinished episodes get a small boost that fades with a 7-day half-life since they were last played. An episode
- *   just out, not yet played, gets a bigger one that halves every day and a half, so what just came out is listed
- *   before what was left half played. One barely
- *   started (a tenth or less) and left for a month counts as not started; one the player would count as finished
- *   ([PlaybackController.isCompleted]: its last 30 seconds, or 95%) counts as done.
+ *   just out, not yet played, gets a bigger one (by the play rate's weight too) that halves every day and a half, so
+ *   what just came out is listed before what was left half played, and first of all from the shows that get played.
+ *   One barely started (a tenth or less) and left for a month counts as not started; one the player would count as
+ *   finished ([PlaybackController.isCompleted]: its last 30 seconds, or 95%) counts as done.
  * - Completed episodes are left out. Each show contributes its unfinished episodes plus unplayed ones. A show still
  *   going offers its unplayed ones from the last six of its gaps or three weeks, whichever is longer: at most
  *   `perShowCandidates` (only [UNFOLLOWED_CANDIDATES] from a show never listened to), or, on a break with nothing
@@ -64,9 +73,17 @@ object UpNextRanking {
     private const val BACKLOG_MIN_DAYS = 21.0
     private const val UNFOLLOWED_CANDIDATES = 3
     private const val ENDED_CANDIDATES = 3
-    /** How long a show goes without a new episode before it counts as finished: half a year, or twenty of its gaps. */
-    private const val ENDED_MIN_DAYS = 180.0
-    private const val ENDED_GAPS = 20
+    /** The play rate's weight runs from this (nothing played) to a whole more (everything played); a half is neutral. */
+    private const val RATE_WEIGHT_BASE = 0.5
+    private const val NEUTRAL_RATE = 0.5
+    /**
+     * On the shelf, what a show with something new counts for beside one that is listened to: a new episode from a
+     * show played now and then comes before a favourite with nothing new, one from a show left unplayed doesn't.
+     */
+    private const val SHELF_NEW_WEIGHT = 1.5
+    /** What a show just followed gets on the shelf, halving every [SHELF_FOLLOWED_HALF_LIFE_DAYS]. */
+    private const val SHELF_FOLLOWED_BONUS = 4.0
+    private const val SHELF_FOLLOWED_HALF_LIFE_DAYS = 2.0
     private const val ABANDONED_SHARE = 0.1
     private const val ABANDONED_AFTER_MS = 30 * DAY
     private const val TRAILER_MAX_SECONDS = 5 * 60L
@@ -90,13 +107,18 @@ object UpNextRanking {
          * schedule is read from them all, so it doesn't change with the connection.
          */
         allEpisodesByFeed: Map<String, List<Episode>> = episodesByFeed,
+        /** When each show was followed, by feed URL: episodes from before aren't held against it as passed over. */
+        followedAt: Map<String, Long> = emptyMap(),
     ): List<UpNextItem> {
         val affinity = showAffinity(history, progress.values, now)
         val lastPlayed = history.groupBy { it.episodeId.feedUrl }.mapValues { (_, entries) -> entries.maxOf { it.playedAtEpochMs } }
+        val heard = history.mapTo(HashSet()) { it.episodeId }
         val remaining = podcasts.sortedBy { it.title.lowercase() }.flatMap { podcast ->
             val a = affinity[podcast.feedUrl] ?: 0.0
             val all = episodesByFeed[podcast.feedUrl].orEmpty()
             val stored = allEpisodesByFeed[podcast.feedUrl].orEmpty().ifEmpty { all }
+            val rate = ShowInterest.playRate(stored, progress, heard, now, followedAt[podcast.feedUrl]) ?: NEUTRAL_RATE
+            val rateWeight = RATE_WEIGHT_BASE + rate
             val gapDays = cadenceDays(stored)
             val halfLife = (gapDays * CADENCE_HALF_LIVES).coerceIn(MIN_FRESHNESS_HALF_LIFE_DAYS, FRESHNESS_HALF_LIFE_DAYS)
             val unplayed = all
@@ -108,7 +130,7 @@ object UpNextRanking {
             // Undated episodes say nothing of whether the show still publishes, nor count as recent.
             fun recent(e: Episode) = e.publishedAtEpochMs?.let { now - it <= window } == true
             val newest = stored.mapNotNull { it.publishedAtEpochMs }.maxOrNull()
-            val ended = newest != null && now - newest > maxOf(ENDED_MIN_DAYS, ENDED_GAPS * gapDays) * DAY
+            val ended = newest != null && ShowCadence.hasEnded(newest, gapDays, now)
             // A finished series is gone through in order: after the newest one completed, or from its start.
             val inOrder = if (ended && started.isEmpty() && cap > 0) {
                 val lastDone = stored.filter { progress[it.id]?.completed == true }.mapNotNull { it.publishedAtEpochMs }.maxOrNull()
@@ -133,7 +155,7 @@ object UpNextRanking {
                 val freshAt = inOrder.indexOf(episode).takeIf { it >= 0 }?.let { i ->
                     (visited ?: (now - FRESHNESS_HALF_LIFE_DAYS.toLong() * 3 * DAY)) - i * HOUR
                 }
-                Candidate(UpNextItem(podcast, row, reason(row, a, now, since != null)), score(row, a, now, halfLife, since, freshAt))
+                Candidate(UpNextItem(podcast, row, reason(row, a, now, since != null)), score(row, a, now, halfLife, since, freshAt, rateWeight))
             }
         }.toMutableList()
 
@@ -155,21 +177,44 @@ object UpNextRanking {
         return picked
     }
 
-    /** Shows the user engages with, and those with fresh unplayed episodes, first; ties alphabetical. */
+    /**
+     * The shelf's order: the shows the listener is likeliest to open, first.
+     *
+     * - **Something new**: the show's newest episode isn't played yet. It counts by how fresh it is (as in [rank]:
+     *   halving over twice the show's usual gap, 2 to 14 days, and more while just out) and by how much of the show
+     *   gets played ([ShowInterest.playRate]), so a show whose episodes go unplayed doesn't come to the front with
+     *   each new one. A listener who has played the newest is caught up: nothing new, however recent it is.
+     * - **Listened to**: the show's affinity ([showAffinity]), recent sessions and episodes heard to the end.
+     * - **Just followed**: at hand for its first days ([SHELF_FOLLOWED_HALF_LIFE_DAYS]).
+     *
+     * Ties are alphabetical, so the shows that are none of these (dormant ones, mostly) end the shelf by name.
+     *
+     * @param followedAt when each show was followed, by feed URL.
+     */
     fun orderShelf(
         podcasts: List<Podcast>,
         episodesByFeed: Map<String, List<Episode>>,
         progress: Map<EpisodeId, PlaybackProgress>,
         history: List<HistoryEntry>,
         now: Long,
+        followedAt: Map<String, Long> = emptyMap(),
     ): List<Podcast> {
         val affinity = showAffinity(history, progress.values, now)
+        val heard = history.mapTo(HashSet()) { it.episodeId }
         val key = podcasts.associate { p ->
-            val newest = episodesByFeed[p.feedUrl].orEmpty()
-                .filter { !isDone(progress[it.id], it) }
-                .maxOfOrNull { it.publishedAtEpochMs ?: Long.MIN_VALUE }
-            val freshness = newest?.takeIf { it != Long.MIN_VALUE }?.let { decay(now - it, FRESHNESS_HALF_LIFE_DAYS) } ?: 0.0
-            p.feedUrl to (affinity[p.feedUrl] ?: 0.0) + freshness
+            val episodes = episodesByFeed[p.feedUrl].orEmpty()
+            val newest = episodes.filter { it.publishedAtEpochMs != null }.maxByOrNull { it.publishedAtEpochMs!! }
+            val news = if (newest != null && !isDone(progress[newest.id], newest)) {
+                val age = now - newest.publishedAtEpochMs!!
+                val halfLife = (cadenceDays(episodes) * CADENCE_HALF_LIVES).coerceIn(MIN_FRESHNESS_HALF_LIFE_DAYS, FRESHNESS_HALF_LIFE_DAYS)
+                val rate = ShowInterest.playRate(episodes, progress, heard, now, followedAt[p.feedUrl]) ?: NEUTRAL_RATE
+                val weight = (if (isTrailer(newest)) TRAILER_WEIGHT else 1.0) * (RATE_WEIGHT_BASE + rate)
+                SHELF_NEW_WEIGHT * weight * (decay(age, halfLife) + NEW_BONUS * decay(age, NEW_HALF_LIFE_DAYS))
+            } else {
+                0.0
+            }
+            val followed = followedAt[p.feedUrl]?.let { SHELF_FOLLOWED_BONUS * decay(now - it, SHELF_FOLLOWED_HALF_LIFE_DAYS) } ?: 0.0
+            p.feedUrl to (affinity[p.feedUrl] ?: 0.0) + news + followed
         }
         return podcasts.sortedWith(
             compareByDescending<Podcast> { key[it.feedUrl] ?: 0.0 }.thenBy { it.title.lowercase() },
@@ -181,7 +226,8 @@ object UpNextRanking {
         val raw = mutableMapOf<String, Double>()
         fun add(feedUrl: String, weight: Double) { raw[feedUrl] = (raw[feedUrl] ?: 0.0) + weight }
         history.forEach { add(it.episodeId.feedUrl, decay(now - it.playedAtEpochMs, AFFINITY_HALF_LIFE_DAYS)) }
-        progress.filter { it.completed }.forEach {
+        // Heard to the end, that is: one marked played without a second of it heard says nothing for the show.
+        progress.filter { it.completed && it.positionMs > 0 }.forEach {
             add(it.episodeId.feedUrl, COMPLETION_WEIGHT * decay(now - it.updatedAtEpochMs, AFFINITY_HALF_LIFE_DAYS))
         }
         return raw.mapValues { ln(1 + it.value) }
@@ -201,13 +247,15 @@ object UpNextRanking {
         downloadedAgoMs: Long? = null,
         /** When it counts as fresh from, in place of its publish date (a finished series' next episode). */
         freshAt: Long? = null,
+        /** How much the show's episodes get played ([RATE_WEIGHT_BASE] and up; 1 is neutral). */
+        rateWeight: Double = 1.0,
     ): Double {
         val published = row.episode.publishedAtEpochMs
         val from = freshAt ?: published
         val freshness = if (from != null) decay(now - from, if (freshAt != null) FRESHNESS_HALF_LIFE_DAYS else freshnessHalfLifeDays)
         else UNDATED_FRESHNESS
         val downloadBoost = downloadedAgoMs?.let { DOWNLOAD_BASE + DOWNLOAD_RECENT * decay(it, DOWNLOAD_HALF_LIFE_DAYS) } ?: 0.0
-        val weight = if (isTrailer(row.episode)) TRAILER_WEIGHT else 1.0
+        val weight = (if (isTrailer(row.episode)) TRAILER_WEIGHT else 1.0) * rateWeight
         val base = freshness * (1 + affinity) * weight + downloadBoost
         val p = row.progress
         return if (p != null && isStarted(p, now, row.episode)) {
@@ -217,14 +265,9 @@ object UpNextRanking {
         }
     }
 
-    /** The show's usual gap between episodes, in days: the median of its newest ten's (a week when it can't tell). */
-    internal fun cadenceDays(episodes: List<Episode>): Double {
-        val dates = episodes.mapNotNull { it.publishedAtEpochMs }.sortedDescending().take(11)
-        if (dates.size < 3) return 7.0
-        val gaps = dates.zipWithNext { a, b -> (a - b).toDouble() / DAY }.filter { it > 0 }.sorted()
-        if (gaps.isEmpty()) return 7.0
-        return gaps[gaps.size / 2]
-    }
+    /** The show's usual gap between episodes, in days ([ShowCadence.usualGapDays]). */
+    internal fun cadenceDays(episodes: List<Episode>): Double =
+        ShowCadence.usualGapDays(episodes.mapNotNull { it.publishedAtEpochMs })
 
     private fun isTrailer(episode: Episode): Boolean {
         val seconds = episode.durationSeconds?.takeIf { it > 0 } ?: return false
