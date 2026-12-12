@@ -21,8 +21,10 @@ import io.waves.youtube.YoutubeUrls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -74,8 +76,21 @@ class SqlLibraryRepository(
             // The podcast table is written with every feed's metadata, which changes none of this.
             .distinctUntilChanged()
 
+    /**
+     * How many times each feed's episodes have been written (rows added or changed), by feed URL. [episodes] reads a
+     * feed again when its count moves. SQLDelight's own notifications are per table: with those, one feed's refresh
+     * had every show on screen read all its episodes again, Home's whole library for each feed checked.
+     */
+    private val episodeWrites = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    private fun episodesWritten(feedUrls: Collection<String>) {
+        if (feedUrls.isEmpty()) return
+        episodeWrites.update { counts -> counts + feedUrls.associateWith { (counts[it] ?: 0) + 1 } }
+    }
+
     override fun episodes(feedUrl: String): Flow<List<Episode>> =
-        episodesQ.byFeed(feedUrl).asFlow().mapToList(ioContext).mapList { it.toModel() }
+        episodeWrites.map { it[feedUrl] ?: 0 }.distinctUntilChanged()
+            .map { withContext(ioContext) { episodesQ.byFeed(feedUrl).executeAsList().map { it.toModel() } } }
 
     override suspend fun newestPublishDates(feedUrl: String, limit: Int): List<Long> = withContext(ioContext) {
         episodesQ.newestDates(feedUrl, limit.toLong()).executeAsList()
@@ -91,7 +106,15 @@ class SqlLibraryRepository(
         historyQ.all().asFlow().mapToList(ioContext).mapList { it.toModel() }
 
     override val showSettings: Flow<Map<String, ShowSettingsRecord>> =
-        settings.get(SHOW_SETTINGS_KEY).asFlow().mapToOneOrNull(ioContext).map { decodeShowSettings(it).associateBy { r -> r.feedUrl } }
+        setting(SHOW_SETTINGS_KEY).map { decodeShowSettings(it).associateBy { r -> r.feedUrl } }
+
+    /**
+     * What is stored under [key], anew only when it changes. The settings table tells of every write to it, whatever
+     * the key, and one is written each second an episode plays (where it has got to, should the app be killed):
+     * without this, everything that watches a setting would work it all out again each second.
+     */
+    private fun setting(key: String): Flow<String?> =
+        settings.get(key).asFlow().mapToOneOrNull(ioContext).distinctUntilChanged()
 
     override suspend fun setShowSettings(record: ShowSettingsRecord) = write {
         settings.transaction { putShowSettings(listOf(record), force = true) }
@@ -105,11 +128,16 @@ class SqlLibraryRepository(
             val old = stored[r.feedUrl]
             if (force || old == null || SyncMerge.supersedes(r, old)) stored[r.feedUrl] = r
         }
-        settings.put(SHOW_SETTINGS_KEY, showSettingsJson.encodeToString(showSettingsSerializer, stored.values.sortedBy { it.feedUrl }))
+        putIfChanged(SHOW_SETTINGS_KEY, showSettingsJson.encodeToString(showSettingsSerializer, stored.values.sortedBy { it.feedUrl }))
+    }
+
+    /** Stores [value] under [key] unless it is there already: a write wakes everything that watches the settings. */
+    private fun putIfChanged(key: String, value: String) {
+        if (settings.get(key).executeAsOneOrNull() != value) settings.put(key, value)
     }
 
     override val listening: Flow<List<ListeningRecord>> =
-        settings.get(LISTENING_KEY).asFlow().mapToOneOrNull(ioContext).map { decodeListening(it) }
+        setting(LISTENING_KEY).map { decodeListening(it) }
 
     override suspend fun addListening(deviceId: String, day: String, ms: Long) {
         if (ms <= 0) return
@@ -123,7 +151,7 @@ class SqlLibraryRepository(
     }
 
     private fun putListening(records: List<ListeningRecord>) {
-        settings.put(LISTENING_KEY, showSettingsJson.encodeToString(listeningSerializer, SyncMerge.mergeListening(records)))
+        putIfChanged(LISTENING_KEY, showSettingsJson.encodeToString(listeningSerializer, SyncMerge.mergeListening(records)))
     }
 
     override suspend fun subscribe(podcast: Podcast) = write {
@@ -169,14 +197,30 @@ class SqlLibraryRepository(
         podcasts.markUnsubscribed(updatedAt = clock(), feedUrl = feedUrl)
     }
 
-    override suspend fun upsertEpisodes(feedUrl: String, episodes: List<Episode>) = write {
-        episodesQ.transaction {
-            for (e in episodes) {
-                episodesQ.upsert(
-                    feedUrl, e.guid, e.title, e.audioUrl, e.publishedAtEpochMs,
-                    e.durationSeconds, e.description, e.artworkUrl,
-                )
+    override suspend fun upsertEpisodes(feedUrl: String, episodes: List<Episode>) {
+        if (episodes.isEmpty()) return
+        write {
+            val changed = episodesQ.transactionWithResult {
+                // Rows that already say the same are left alone: most refreshes bring nothing new, and nothing
+                // written means nothing read again by the screens showing the feed.
+                val stored: (String) -> EpisodeRow? = if (episodes.size > POINT_LOOKUPS_AT_MOST) {
+                    episodesQ.byFeed(feedUrl).executeAsList().associateBy { it.guid }::get
+                } else {
+                    { guid -> episodesQ.byId(feedUrl, guid).executeAsOneOrNull() }
+                }
+                var changed = false
+                for (e in episodes) {
+                    if (stored(e.guid)?.holds(e) == true) continue
+                    episodesQ.upsert(
+                        feedUrl, e.guid, e.title, e.audioUrl, e.publishedAtEpochMs,
+                        e.durationSeconds, e.description, e.artworkUrl,
+                    )
+                    changed = true
+                }
+                changed
             }
+            // Told of in here: a caller cancelled meanwhile gets no further than this block, with its rows stored.
+            if (changed) episodesWritten(listOf(feedUrl))
         }
     }
 
@@ -193,7 +237,7 @@ class SqlLibraryRepository(
     }
 
     override val historyRemovals: Flow<List<HistoryRemoval>> =
-        settings.get(HISTORY_REMOVED_KEY).asFlow().mapToOneOrNull(ioContext).map { decodeHistoryRemoved(it) }
+        setting(HISTORY_REMOVED_KEY).map { decodeHistoryRemoved(it) }
 
     override suspend fun removeFromHistory(episodeId: EpisodeId, atEpochMs: Long) = write {
         db.transaction { applyHistoryRemovals(listOf(HistoryRemoval(episodeId, atEpochMs))) }
@@ -239,44 +283,63 @@ class SqlLibraryRepository(
      * or after (and is kept as is).
      */
     override suspend fun importSyncState(state: SyncState) = write {
-        db.transaction {
-            for (record in state.subscriptions) {
-                val row = podcasts.byFeedUrl(record.podcast.feedUrl).executeAsOneOrNull()
-                if (row == null) {
-                    podcasts.upsertPodcast(record.podcast, record.subscribed, record.updatedAtEpochMs)
-                    continue
-                }
-                val local = Podcast(row.feedUrl, row.title, row.author, row.description, row.artworkUrl, row.appleId)
-                // A podcast row without subscriptionUpdatedAt has no subscription history, so anything wins.
-                val stored = row.subscriptionUpdatedAt?.let { SubscriptionRecord(local, row.subscribed != 0L, it) }
-                // Metadata comes from each device's own feed refresh: keep ours, only filling blanks.
-                val metadata = SyncMerge.keepLocalMetadata(local, record.podcast)
-                if (stored == null || SyncMerge.supersedes(record, stored)) {
-                    podcasts.upsertPodcast(metadata, record.subscribed, record.updatedAtEpochMs)
-                } else if (metadata != local) {
-                    podcasts.upsertPodcast(metadata, row.subscribed != 0L, stored.updatedAtEpochMs)
-                }
+        episodesWritten(db.transactionWithResult { import(state) })
+    }
+
+    /** [importSyncState]'s work, in its transaction. Returns the feeds whose episodes it added to or changed. */
+    private fun import(state: SyncState): Set<String> {
+        for (record in state.subscriptions) {
+            val row = podcasts.byFeedUrl(record.podcast.feedUrl).executeAsOneOrNull()
+            if (row == null) {
+                podcasts.upsertPodcast(record.podcast, record.subscribed, record.updatedAtEpochMs)
+                continue
             }
-            for (incoming in state.progress) {
-                val stored = progressQ.byId(incoming.episodeId.feedUrl, incoming.episodeId.guid).executeAsOneOrNull()?.toModel()
-                if (stored == null || SyncMerge.supersedes(incoming, stored)) progressQ.putProgress(incoming)
-            }
-            // What another device removed goes here too, and no copy of it comes back in.
-            val removed = applyHistoryRemovals(state.historyRemoved)
-            SyncMerge.withoutRemoved(state.history, removed).forEach { historyQ.insertHistory(it) }
-            putShowSettings(state.showSettings, force = false)
-            if (state.listening.isNotEmpty()) {
-                putListening(decodeListening(settings.get(LISTENING_KEY).executeAsOneOrNull()) + state.listening)
-            }
-            for (e in state.archive) {
-                if (!archivedFeed(e.podcastFeedUrl)) continue
-                episodesQ.insertIfAbsent(
-                    e.podcastFeedUrl, e.guid, e.title, e.audioUrl, e.publishedAtEpochMs,
-                    e.durationSeconds, e.description, e.artworkUrl,
-                )
-                e.durationSeconds?.let { episodesQ.fillDuration(it, e.podcastFeedUrl, e.guid) }
+            val local = Podcast(row.feedUrl, row.title, row.author, row.description, row.artworkUrl, row.appleId)
+            // A podcast row without subscriptionUpdatedAt has no subscription history, so anything wins.
+            val stored = row.subscriptionUpdatedAt?.let { SubscriptionRecord(local, row.subscribed != 0L, it) }
+            // Metadata comes from each device's own feed refresh: keep ours, only filling blanks.
+            val metadata = SyncMerge.keepLocalMetadata(local, record.podcast)
+            if (stored == null || SyncMerge.supersedes(record, stored)) {
+                podcasts.upsertPodcast(metadata, record.subscribed, record.updatedAtEpochMs)
+            } else if (metadata != local) {
+                podcasts.upsertPodcast(metadata, row.subscribed != 0L, stored.updatedAtEpochMs)
             }
         }
+        for (incoming in state.progress) {
+            val stored = progressQ.byId(incoming.episodeId.feedUrl, incoming.episodeId.guid).executeAsOneOrNull()?.toModel()
+            if (stored == null || SyncMerge.supersedes(incoming, stored)) progressQ.putProgress(incoming)
+        }
+        // What another device removed goes here too, and no copy of it comes back in.
+        val removed = applyHistoryRemovals(state.historyRemoved)
+        // Only the sessions not stored yet: history comes whole with every sync, and a write has it read again.
+        val known = historyQ.all().executeAsList().mapTo(HashSet()) { Session(it.feedUrl, it.guid, it.playedAt, it.deviceId) }
+        SyncMerge.withoutRemoved(state.history, removed).forEach { entry ->
+            val session = Session(entry.episodeId.feedUrl, entry.episodeId.guid, entry.playedAtEpochMs, entry.deviceId)
+            if (known.add(session)) historyQ.insertHistory(entry)
+        }
+        putShowSettings(state.showSettings, force = false)
+        if (state.listening.isNotEmpty()) {
+            putListening(decodeListening(settings.get(LISTENING_KEY).executeAsOneOrNull()) + state.listening)
+        }
+        // Only what is missing is written: the archive comes whole with every sync, mostly as stored already.
+        val feedsWritten = HashSet<String>()
+        for ((feedUrl, incoming) in state.archive.filter { archivedFeed(it.podcastFeedUrl) }.groupBy { it.podcastFeedUrl }) {
+            val lengths = HashMap<String, Long?>()
+            episodesQ.lengthsByFeed(feedUrl).executeAsList().associateTo(lengths) { it.guid to it.durationSeconds }
+            for (e in incoming) {
+                when {
+                    e.guid !in lengths -> episodesQ.insertIfAbsent(
+                        feedUrl, e.guid, e.title, e.audioUrl, e.publishedAtEpochMs,
+                        e.durationSeconds, e.description, e.artworkUrl,
+                    )
+                    lengths[e.guid] == null && e.durationSeconds != null -> episodesQ.fillDuration(e.durationSeconds, feedUrl, e.guid)
+                    else -> continue
+                }
+                lengths[e.guid] = e.durationSeconds
+                feedsWritten += feedUrl
+            }
+        }
+        return feedsWritten
     }
 
     /** Stable per-install identifier (random UUID generated on first call and persisted). */
@@ -330,6 +393,18 @@ class SqlLibraryRepository(
 }
 
 private fun <T, R> Flow<List<T>>.mapList(transform: (T) -> R): Flow<List<R>> = map { it.map(transform) }
+
+/** What makes a listening session one and the same (the history table's unique key). */
+private data class Session(val feedUrl: String, val guid: String, val playedAt: Long, val deviceId: String)
+
+/** Up to this many episodes are compared with the stored ones by looking each up; more, by reading the feed's once. */
+private const val POINT_LOOKUPS_AT_MOST = 40
+
+/** Whether storing [e] over this row would change nothing (an episode without a length keeps the stored one). */
+private fun EpisodeRow.holds(e: Episode): Boolean =
+    title == e.title && audioUrl == e.audioUrl && publishedAt == e.publishedAtEpochMs &&
+        (e.durationSeconds == null || durationSeconds == e.durationSeconds) &&
+        description == e.description && artworkUrl == e.artworkUrl
 
 @Suppress("UNUSED_PARAMETER")
 private fun podcastFromColumns(

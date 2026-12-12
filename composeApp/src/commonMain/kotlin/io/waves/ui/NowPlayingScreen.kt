@@ -30,8 +30,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.background
@@ -42,6 +46,7 @@ import io.waves.model.Episode
 import io.waves.model.Podcast
 import androidx.compose.ui.unit.Dp
 import io.waves.player.AudioPlayer
+import io.waves.player.PlaybackState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -59,8 +64,17 @@ fun NowPlayingScreen(
     artwork: (@Composable (size: Dp) -> Unit)? = null,
     /** Opens the show's page from the title chip; null makes the chip plain. */
     onOpenPodcast: ((Podcast) -> Unit)? = null,
+    /**
+     * False while none of it shows (built ahead under the mini player): what moves by itself then rests, the seek
+     * line's wave and the position on it, and it is all as it stands once it comes into view. Asked where those
+     * are, so coming into view recomposes them alone.
+     */
+    inView: () -> Boolean = { true },
 ) {
-    val playback by controller.state.collectAsState()
+    // Where the episode has got to is the seek line's alone to follow (see [AtPosition]); the rest of the page goes
+    // by everything else, and isn't recomposed twice a second as the episode plays.
+    val ticking = controller.state.collectAsState()
+    val playback by remember(ticking) { derivedStateOf { ticking.value.withoutPosition() } }
     val podcast by controller.podcast.collectAsState()
     val skip by controller.skipIntervals.collectAsState()
     val episode = playback.episode
@@ -112,27 +126,46 @@ fun NowPlayingScreen(
                         Spacer(Modifier.height(6.dp))
                         MetaText(meta)
                     }
-                    episode.description?.let(::plainText)?.takeIf { it.isNotBlank() }?.let {
+                    remember(episode.description) { episode.description?.let(::plainText)?.takeIf { it.isNotBlank() } }?.let {
                         Spacer(Modifier.height(16.dp))
                         Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-            ControlPanel(
-                isPlaying = playback.isPlaying,
-                ring = playRing(playback.isBuffering, episode, downloads),
-                positionMs = playback.positionMs,
-                durationMs = durationMs,
-                speed = playback.speed,
-                error = playback.error,
-                skipBackSeconds = skip.backSeconds,
-                skipForwardSeconds = skip.forwardSeconds,
-                controller = controller,
-                download = downloads?.let { d -> { DownloadButton(episode, d) } },
-                live = playback.isLive,
-            )
+            val ring = playRing(playback.isBuffering, episode, downloads)
+            AtPosition(ticking, inView) { positionMs, shown ->
+                ControlPanel(
+                    isPlaying = playback.isPlaying,
+                    ring = ring,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    speed = playback.speed,
+                    error = playback.error,
+                    skipBackSeconds = skip.backSeconds,
+                    skipForwardSeconds = skip.forwardSeconds,
+                    controller = controller,
+                    download = downloads?.let { d -> { DownloadButton(episode, d) } },
+                    live = playback.isLive,
+                    inView = shown,
+                )
+            }
         }
     }
+}
+
+/**
+ * [content] with where the episode has got to, and whether it is [inView]. In a scope of its own, so only [content]
+ * is recomposed as the position moves; out of view the position isn't followed at all, and [content] has it as it
+ * was when last recomposed.
+ */
+@Composable
+private fun AtPosition(
+    playback: State<PlaybackState>,
+    inView: () -> Boolean,
+    content: @Composable (positionMs: Long, inView: Boolean) -> Unit,
+) {
+    val shown = inView()
+    content(if (shown) playback.value.positionMs else Snapshot.withoutReadObservation { playback.value.positionMs }, shown)
 }
 
 internal val TitleChipArtSize = 40.dp

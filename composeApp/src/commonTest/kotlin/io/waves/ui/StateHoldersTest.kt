@@ -544,7 +544,7 @@ class HistoryStateTest {
         // Played on a device whose clock is ahead of this one's (1_000).
         val ahead = entry(5_000)
         library.addHistory(ahead)
-        val s = HistoryState(library, backgroundScope, TimeZone.UTC, clock = { 1_000L })
+        val s = HistoryState(library, backgroundScope, TimeZone.UTC, clock = { 1_000L }, workContext = EmptyCoroutineContext)
         s.remove(ahead)
         runCurrent()
         assertEquals(emptyList(), library.history.first())
@@ -594,7 +594,7 @@ class HistoryStateTest {
     fun exposesLibraryHistory() = runTest {
         val library = InMemoryLibraryRepository()
         library.addHistory(entry(5))
-        val s = HistoryState(library, backgroundScope, TimeZone.UTC)
+        val s = HistoryState(library, backgroundScope, TimeZone.UTC, workContext = EmptyCoroutineContext)
         settle()
         assertTrue(s.state.value.loaded)
         assertEquals(1, s.state.value.days.single().entries.size)
@@ -607,7 +607,7 @@ class HistoryStateTest {
         library.addHistory(entry(5))
         library.addHistory(kept)
         val downloads = MutableStateFlow(listOf(DownloadInfo(kept.episodeId, DownloadStatus.Done, 1, 1, "/f", null)))
-        val s = HistoryState(library, backgroundScope, TimeZone.UTC, downloads = downloads)
+        val s = HistoryState(library, backgroundScope, TimeZone.UTC, downloads = downloads, workContext = EmptyCoroutineContext)
         settle()
         assertEquals(1, s.state.value.downloaded)
         assertEquals(2, s.state.value.days.single().entries.size)

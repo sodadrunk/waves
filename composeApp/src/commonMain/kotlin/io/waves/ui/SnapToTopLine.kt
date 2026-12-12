@@ -15,6 +15,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -148,7 +149,9 @@ internal fun Modifier.keepWhole(guides: SnapGuides?): Modifier {
         guides.blocks += block
         onDispose { guides.blocks -= block }
     }
-    return onGloballyPositioned { block.coordinates = it }
+    // As it is placed in its row, not each time it moves on screen (every frame of a scroll): where it is then is
+    // worked out from this when a snap asks.
+    return onPlaced { block.coordinates = it }
 }
 
 /** How close a row's top has to come to the line to be pulled onto it, unless a list says otherwise. */

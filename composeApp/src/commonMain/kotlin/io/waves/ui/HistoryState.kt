@@ -14,11 +14,13 @@ import io.waves.model.HistoryEntry
 import io.waves.model.PlaybackProgress
 import io.waves.sync.ListeningRecord
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.Instant
@@ -27,6 +29,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.isoDayNumber
 import kotlinx.datetime.minus
 import kotlinx.datetime.toLocalDateTime
+import kotlin.coroutines.CoroutineContext
 
 data class HistoryDay(val date: LocalDate, val entries: List<HistoryEntry>)
 
@@ -64,6 +67,11 @@ class HistoryState(
     downloads: Flow<List<DownloadInfo>> = flowOf(emptyList()),
     /** Told of a removal, so it syncs. */
     private val onLocalChange: () -> Unit = {},
+    /**
+     * Where the days and the listening are worked out: off the main thread. It is done again whenever a position is
+     * saved, every few seconds while an episode plays, over the whole history each time.
+     */
+    private val workContext: CoroutineContext = Dispatchers.Default,
 ) {
     private val downloadedOnly = MutableStateFlow(false)
 
@@ -112,7 +120,7 @@ class HistoryState(
                 left = progress.mapNotNull { p -> timeLeftMs(p)?.let { p.episodeId to it } }.toMap(),
                 now = now,
             )
-        }.stateIn(scope, SharingStarted.Eagerly, HistoryUiState())
+        }.flowOn(workContext).stateIn(scope, SharingStarted.Eagerly, HistoryUiState())
 
     private fun List<HistoryDay>.onlyDownloaded(ids: Set<EpisodeId>): List<HistoryDay> = mapNotNull { day ->
         day.entries.filter { it.episodeId in ids }.takeIf { it.isNotEmpty() }?.let { HistoryDay(day.date, it) }

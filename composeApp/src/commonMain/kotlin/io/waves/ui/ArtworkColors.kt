@@ -138,9 +138,13 @@ internal suspend fun artworkPixels(context: PlatformContext, url: String): Artwo
     }
 }
 
-/** Player colours toned from an artwork seed so they sit with the cover in both light and dark themes. */
+/**
+ * Player colours toned from an artwork seed so they sit with the cover in both light and dark themes. Data, so the
+ * same colours handed down again (they are put together anew whenever the app's frame is recomposed) aren't taken
+ * for new ones by what reads them.
+ */
 @Immutable
-internal class PlayerColors(
+internal data class PlayerColors(
     val container: Color,
     val onContainer: Color,
     val accent: Color,

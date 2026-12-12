@@ -27,8 +27,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,10 +55,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.waves.model.Episode
+import io.waves.model.EpisodeId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.exp
+
+/**
+ * The download control of [episodeId] as it stands, right from the first frame: a row scrolling into view shows what
+ * it is at once, where waiting to be told would have it start as not downloaded and change a moment later.
+ */
+@Composable
+internal fun DownloadsState.controlState(episodeId: EpisodeId): State<DownloadControl> =
+    key(this, episodeId) { remember { control(episodeId) }.collectAsState(initial = controlNow(episodeId)) }
 
 /**
  * Per-episode download control, drawn as one family of circles in the accent colour: outlined arrow (download),
@@ -77,8 +88,7 @@ fun DownloadButton(
     played: Boolean = false,
 ) {
     val size = if (compact) 22.dp else 26.dp
-    val control by remember(episode.id) { downloads.control(episode.id) }
-        .collectAsState(initial = DownloadControl.NotDownloaded)
+    val control by downloads.controlState(episode.id)
     var menu by remember(episode.id) { mutableStateOf(false) }
     // A tapped download asks once more: a delete button for a while, then back to the download.
     var armed by remember(episode.id) { mutableStateOf(false) }

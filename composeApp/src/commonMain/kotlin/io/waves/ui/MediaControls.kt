@@ -38,13 +38,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import io.waves.model.Episode
+import io.waves.player.PlaybackState
 import io.waves.player.PlayerMath
-import kotlinx.coroutines.flow.flowOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -107,6 +109,20 @@ internal class ControlSizes(
 /** True on desktop, where controls are clicked with a pointer rather than tapped. */
 internal expect val compactControls: Boolean
 
+/**
+ * Playback as it stands, apart from where in the episode it is: it changes when something happens (another episode,
+ * a pause, an error), not twice a second as an episode plays, so what reads it isn't recomposed with every tick of
+ * the position. What shows the position reads [PlaybackController.state] itself, as far down as it can.
+ */
+@Composable
+internal fun PlaybackController.steadyState(): State<PlaybackState> {
+    val ticking = state.collectAsState()
+    return remember(ticking) { derivedStateOf { ticking.value.withoutPosition() } }
+}
+
+/** This state with its position left out: the same from one tick of a playing episode to the next. */
+internal fun PlaybackState.withoutPosition(): PlaybackState = if (positionMs == 0L) this else copy(positionMs = 0)
+
 /** What the ring around a play button shows. */
 internal sealed interface PlayRing {
     /** Waiting for audio: spinner. */
@@ -117,8 +133,7 @@ internal sealed interface PlayRing {
 /** Loading wins over downloading: it's what stands between the listener and sound right now. */
 @Composable
 internal fun playRing(isBuffering: Boolean, episode: Episode, downloads: DownloadsState?): PlayRing? {
-    val control by remember(episode.id, downloads) { downloads?.control(episode.id) ?: flowOf(DownloadControl.NotDownloaded) }
-        .collectAsState(initial = DownloadControl.NotDownloaded)
+    val control = downloads?.controlState(episode.id)?.value ?: DownloadControl.NotDownloaded
     return if (isBuffering) PlayRing.Loading
     else (control as? DownloadControl.InProgress)?.let { PlayRing.Downloading(it.progress) }
 }
@@ -167,6 +182,11 @@ internal fun ControlPanel(
      * air, and there's no speed to choose (what's on air can't be played faster) or download.
      */
     live: Boolean = false,
+    /**
+     * False while the panel is built but out of sight (under the mini player): the seek line's wave, which redraws
+     * with every frame while it runs, lies flat until the panel shows.
+     */
+    inView: Boolean = true,
 ) {
     Column(
         Modifier
@@ -181,7 +201,7 @@ internal fun ControlPanel(
                 textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
-        SeekLine(positionMs, durationMs, isPlaying && ring != PlayRing.Loading, controller::seekTo, sizes, live)
+        SeekLine(positionMs, durationMs, isPlaying && ring != PlayRing.Loading && inView, controller::seekTo, sizes, live)
         Spacer(Modifier.height(4.dp))
         Row(
             Modifier.fillMaxWidth(),

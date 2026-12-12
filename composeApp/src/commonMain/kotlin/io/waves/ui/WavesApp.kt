@@ -262,7 +262,9 @@ fun WavesApp(deps: AppDependencies, app: AppState = remember(deps) { AppState(de
             val isLandscape = maxWidth > maxHeight
             val inset = contentInset(maxWidth, isLandscape)
             val expanded = nav.current == Screen.NowPlaying
-            val playback by app.playback.state.collectAsState()
+            // Without its position, which moves twice a second: nothing here shows it, and all of this would be
+            // recomposed with it.
+            val playback by app.playback.steadyState()
             val playingPodcast by app.playback.podcast.collectAsState()
             val playerColors = rememberPlayerColors(rememberArtworkSeed(playingPodcast?.artworkUrl))
             val barScroll = rememberBottomBarScrollConnection()
@@ -376,7 +378,9 @@ private fun CurrentScreen(
     playFromHistory: (HistoryEntry) -> Unit,
 ) {
     val nav = app.navigator
-    val playback by app.playback.state.collectAsState()
+    // The lists mark the episode in the player and whether it plays, not how far it is: without the position, they
+    // aren't recomposed twice a second while one plays.
+    val playback by app.playback.steadyState()
     val scope = rememberCoroutineScope()
     val scrollRegions = remember { HorizontalScrollRegions() }
     val origins = LocalCoverOrigins.current

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -132,10 +133,33 @@ class DownloadsState(
     /** Removed while playing offline: deleted once the episode stops. */
     private val deferredRemovals = MutableStateFlow<Set<EpisodeId>>(emptySet())
 
+    /**
+     * Every download here by episode; null until they have been read. Read once for all the rows on screen: asking
+     * for each row's own ([DownloadManager.state]) is a query for every row that scrolls into view, and for every
+     * one of them again at each step of a download under way.
+     */
+    private val byEpisode: StateFlow<Map<EpisodeId, DownloadInfo>?> =
+        downloads.downloads.map { list -> list.associateBy { it.episodeId } }.stateIn(scope, SharingStarted.Eagerly, null)
+
     fun control(episodeId: EpisodeId): Flow<DownloadControl> =
-        combine(downloads.state(episodeId), fullyCachedIds, deferredRemovals) { info, cached, deferred ->
-            if (episodeId in deferred) DownloadControl.NotDownloaded else downloadControlFor(info, episodeId in cached)
-        }
+        combine(byEpisode.filterNotNull(), fullyCachedIds, deferredRemovals) { infos, cached, deferred ->
+            controlOf(episodeId, infos, cached, deferred)
+        }.distinctUntilChanged()
+
+    /**
+     * [control] as far as it is known right now, with nothing to wait for: what a row scrolling into view starts out
+     * showing, so it doesn't begin as not downloaded and turn into what it is a moment later.
+     */
+    fun controlNow(episodeId: EpisodeId): DownloadControl =
+        controlOf(episodeId, byEpisode.value.orEmpty(), fullyCachedIds.value, deferredRemovals.value)
+
+    private fun controlOf(
+        episodeId: EpisodeId,
+        infos: Map<EpisodeId, DownloadInfo>,
+        cached: Set<EpisodeId>,
+        deferred: Set<EpisodeId>,
+    ): DownloadControl =
+        if (episodeId in deferred) DownloadControl.NotDownloaded else downloadControlFor(infos[episodeId], episodeId in cached)
 
     private fun activeEpisode(): EpisodeId? = playback.value.let { s -> s.episode?.id?.takeIf { !s.isEnded } }
 

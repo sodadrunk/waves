@@ -396,8 +396,7 @@ private fun HistoryList(
                                 }
                                 // Only a download there is, to remove: History isn't where episodes are downloaded from.
                                 if (downloads != null) {
-                                    val control by remember(entry.episodeId) { downloads.control(entry.episodeId) }
-                                        .collectAsState(initial = DownloadControl.NotDownloaded)
+                                    val control by downloads.controlState(entry.episodeId)
                                     if (control == DownloadControl.Downloaded) {
                                         RowIconButton(
                                             Icons.Outlined.DeleteOutline, "Remove download",
@@ -764,8 +763,7 @@ private val RowButtonPitch = 64.dp
  */
 @Composable
 private fun HistoryDownloadState(entry: HistoryEntry, downloads: DownloadsState, modifier: Modifier = Modifier) {
-    val control by remember(entry.episodeId) { downloads.control(entry.episodeId) }
-        .collectAsState(initial = DownloadControl.NotDownloaded)
+    val control by downloads.controlState(entry.episodeId)
     val description = when (control) {
         DownloadControl.NotDownloaded -> return
         is DownloadControl.InProgress -> "Downloading"

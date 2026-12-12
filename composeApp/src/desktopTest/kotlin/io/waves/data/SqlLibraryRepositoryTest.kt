@@ -12,13 +12,16 @@ import io.waves.sync.SubscriptionRecord
 import io.waves.sync.HistoryRemoval
 import io.waves.sync.SyncState
 import io.waves.youtube.YoutubeUrls
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -396,6 +399,104 @@ class SqlLibraryRepositoryTest {
         coroutineContext.cancelChildren()
     }
 
+    @Test fun aFeedsEpisodesAreToldAgainOnlyWhenTheyChange() = runBlocking<Unit> {
+        fun e(feed: String, guid: String, title: String = guid) =
+            Episode(guid, feed, title, "$feed/$guid.mp3", publishedAtEpochMs = 10, durationSeconds = 60)
+        val a = "https://a/feed"
+        val b = "https://b/feed"
+        repo.upsertEpisodes(a, listOf(e(a, "g1")))
+        repo.upsertEpisodes(b, listOf(e(b, "g1")))
+        val ofA = repo.episodes(a).collectInto(this)
+        val ofB = repo.episodes(b).collectInto(this)
+        assertEquals(listOf("g1"), ofA.next().map { it.title })
+        assertEquals(listOf("g1"), ofB.next().map { it.title })
+
+        // A refresh that finds what is stored already (here without a length, which keeps the stored one).
+        repo.upsertEpisodes(a, listOf(e(a, "g1").copy(durationSeconds = null)))
+        assertTrue(ofA.quiet())
+        assertEquals(60L, repo.episode(EpisodeId(a, "g1"))?.durationSeconds)
+
+        // Another feed's episodes changing.
+        repo.upsertEpisodes(b, listOf(e(b, "g1", "renamed")))
+        assertEquals(listOf("renamed"), ofB.next().map { it.title })
+        assertTrue(ofA.quiet())
+
+        repo.upsertEpisodes(a, listOf(e(a, "g1"), e(a, "g2")))
+        assertEquals(setOf("g1", "g2"), ofA.next().map { it.guid }.toSet())
+        assertTrue(ofB.quiet())
+
+        coroutineContext.cancelChildren()
+    }
+
+    @Test fun episodesStoredForACallerCancelledMeanwhileAreToldOfAllTheSame() = runBlocking<Unit> {
+        val a = "https://a/feed"
+        fun e(guid: String) = Episode(guid, a, guid, "$a/$guid.mp3", publishedAtEpochMs = 10, durationSeconds = 60)
+        repo.upsertEpisodes(a, listOf(e("g1")))
+        val ofA = repo.episodes(a).collectInto(this)
+        assertEquals(1, ofA.next().size)
+
+        // A refresh stopped while its rows are being written: gone through, the list cancels the one storing it.
+        lateinit var caller: Job
+        val found = object : AbstractList<Episode>() {
+            private val items = listOf(e("g1"), e("g2"))
+            override val size get() = items.size
+            override fun get(index: Int) = items[index]
+            override fun iterator(): Iterator<Episode> = items.iterator().also { caller.cancel() }
+        }
+        caller = launch(start = CoroutineStart.LAZY) { repo.upsertEpisodes(a, found) }
+        caller.join()
+        assertTrue(caller.isCancelled)
+        assertEquals(setOf("g1", "g2"), ofA.next().map { it.guid }.toSet())
+
+        coroutineContext.cancelChildren()
+    }
+
+    @Test fun anImportOfWhatIsStoredAlreadyTellsNoEpisodesAgain() = runBlocking<Unit> {
+        repo.subscribe(podcast(live, "Example · Lived"))
+        repo.upsertEpisodes(live, listOf(stream("liveStream1", 2, seconds = 60)))
+        repo.addHistory(HistoryEntry(id, "Ep", "A", 1, "d"))
+        val archive = repo.episodes(live).collectInto(this)
+        val history = repo.history.collectInto(this)
+        assertEquals(1, archive.next().size)
+        assertEquals(1, history.next().size)
+
+        // Every sync brings back all of what went out.
+        repo.importSyncState(repo.exportSyncState())
+        assertTrue(archive.quiet())
+        assertTrue(history.quiet())
+
+        // What another device adds still arrives: a stream missing here, and one stored here without its length.
+        repo.upsertEpisodes(live, listOf(stream("liveStream2", 3)))
+        assertEquals(2, archive.next().size)
+        repo.importSyncState(SyncState(archive = listOf(stream("liveStream3", 4, seconds = 90), stream("liveStream2", 3, seconds = 30))))
+        val merged = archive.next().associate { it.guid to it.durationSeconds }
+        assertEquals(mapOf("liveStream1" to 60L, "liveStream2" to 30L, "liveStream3" to 90L), merged)
+
+        coroutineContext.cancelChildren()
+    }
+
+    @Test fun aSettingWrittenForSomethingElseTellsNoneOfTheOthersAgain() = runBlocking<Unit> {
+        val shows = repo.showSettings.collectInto(this)
+        val listening = repo.listening.collectInto(this)
+        assertEquals(emptyMap(), shows.next())
+        assertEquals(emptyList(), listening.next())
+
+        // Where an episode plays is kept in the same table, written every second it plays.
+        SqlPlaybackSessionStore(driver).write(PlaybackSession("https://a/feed", "g1", 5_000, 1_000))
+        assertTrue(shows.quiet())
+        assertTrue(listening.quiet())
+
+        repo.setShowSettings(ShowSettingsRecord("https://a/feed", notify = false, updatedAtEpochMs = 1))
+        assertEquals(setOf("https://a/feed"), shows.next().keys)
+        assertTrue(listening.quiet())
+
+        repo.addListening("d", "2026-01-01", 1_000)
+        assertEquals(1_000L, listening.next().single().listenedMs)
+        assertTrue(shows.quiet())
+
+        coroutineContext.cancelChildren()
+    }
+
     @Test fun deviceIdIsStableAndPersistedOnDisk() = runBlocking<Unit> {
         val first = repo.deviceId()
         assertEquals(first, repo.deviceId())
@@ -417,6 +518,9 @@ class SqlLibraryRepositoryTest {
 
     private class Collected<T>(val channel: Channel<T>) {
         suspend fun next(): T = withTimeout(5_000) { channel.receive() }
+
+        /** Nothing more is told for a moment: what a needless telling would arrive well within. */
+        suspend fun quiet(): Boolean = withTimeoutOrNull(250) { channel.receive() } == null
     }
 
     private fun <T> Flow<T>.collectInto(scope: kotlinx.coroutines.CoroutineScope): Collected<T> {

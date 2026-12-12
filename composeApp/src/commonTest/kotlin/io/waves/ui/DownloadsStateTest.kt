@@ -83,6 +83,20 @@ class DownloadsStateTest {
     }
 
     @Test
+    fun aRowStartsOutShowingWhatItsDownloadIs() = runTest {
+        val s = setup()
+        runCurrent()
+        assertEquals(DownloadControl.NotDownloaded, s.state.controlNow(ep1.id))
+        s.state.download(ep1)
+        advanceTimeBy(100 + 500 + 1)
+        assertEquals(DownloadControl.InProgress(0.5f), s.state.controlNow(ep1.id))
+        settle()
+        // Without waiting to be told: what a row scrolled into view shows in its first frame.
+        assertEquals(DownloadControl.Downloaded, s.state.controlNow(ep1.id))
+        assertEquals(DownloadControl.NotDownloaded, s.state.controlNow(ep2.id))
+    }
+
+    @Test
     fun finishedDownloadEntersHistoryOnce() = runTest {
         library.subscribe(podcastA)
         var changes = 0

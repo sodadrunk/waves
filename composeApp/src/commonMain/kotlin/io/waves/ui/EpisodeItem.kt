@@ -63,11 +63,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Outline
@@ -253,7 +253,13 @@ fun EpisodeItem(
                     maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = textAlign,
                 )
             }
-            val summary = if (showDescription) episode.description?.let(::summaryText)?.takeIf { it.isNotEmpty() } else null
+            // Kept for as long as the row shows this episode: tidying the description goes over all of it, and the row
+            // is recomposed more often than its text changes.
+            val summary = if (showDescription) {
+                remember(episode.description) { episode.description?.let(::summaryText)?.takeIf { it.isNotEmpty() } }
+            } else {
+                null
+            }
             if (summary != null) {
                 Text(
                     summary,
@@ -318,7 +324,7 @@ internal fun Modifier.topDivider(show: Boolean, tint: () -> Float = { 0f }): Mod
     if (!show) return this
     val color = listDividerColor()
     val accent = MaterialTheme.colorScheme.primary
-    return drawBehind { drawZigzag(pullDividerColor(color, accent, tint()), top = 0f) }
+    return zigzag { pullDividerColor(color, accent, tint()) }
 }
 
 /**
@@ -382,7 +388,7 @@ internal val AboveListDivider: Shape = ZigzagEdgesShape(top = false, reach = Lis
 
 /**
  * The area between a row's zigzag divider ([top]; a straight edge without it) and, [reach] below its bottom, the
- * next row's (a straight bottom edge when [reach] is zero). The zigzags are those [drawZigzag] draws.
+ * next row's (a straight bottom edge when [reach] is zero). The zigzags are those [zigzag] draws.
  */
 private class ZigzagEdgesShape(private val top: Boolean, private val reach: Dp) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline = with(density) {
@@ -425,17 +431,18 @@ private class ZigzagEdgesShape(private val top: Boolean, private val reach: Dp) 
 internal fun ListDivider(modifier: Modifier = Modifier, tint: () -> Float = { 0f }) {
     val color = listDividerColor()
     val accent = MaterialTheme.colorScheme.primary
-    Spacer(
-        modifier.fillMaxWidth().height(ListDividerHeight)
-            .drawBehind { drawZigzag(pullDividerColor(color, accent, tint()), top = 0f) },
-    )
+    Spacer(modifier.fillMaxWidth().height(ListDividerHeight).zigzag { pullDividerColor(color, accent, tint()) })
 }
 
-/** "人人人人": concave strokes meeting in sharp tips at [top], flowing smoothly into each other at the base. */
-internal fun DrawScope.drawZigzag(color: Color, top: Float) {
+/**
+ * "人人人人" across the top, in [color] (read as it is drawn): concave strokes meeting in sharp tips, flowing smoothly
+ * into each other at the base. The line is worked out once for a width and kept: a list scrolling draws the dividers
+ * of all its rows again with every frame.
+ */
+internal fun Modifier.zigzag(color: () -> Color): Modifier = drawWithCache {
     val period = ZigzagPeriod.toPx()
     val stroke = ZigzagStroke.toPx()
-    val peak = top + stroke / 2
+    val peak = stroke / 2
     val base = peak + ZigzagHeight.toPx()
     val path = Path().apply {
         moveTo(0f, base)
@@ -447,7 +454,8 @@ internal fun DrawScope.drawZigzag(color: Color, top: Float) {
             x += period
         }
     }
-    clipRect(right = size.width) { drawPath(path, color, style = Stroke(width = stroke)) }
+    val line = Stroke(width = stroke)
+    onDrawBehind { clipRect(right = size.width) { drawPath(path, color(), style = line) } }
 }
 
 /** "21 hours ago · New". */
@@ -600,7 +608,9 @@ private fun CompleteGlyph(description: String) {
 private val RowGlyphSize = 22.dp
 
 /** The description as one paragraph of plain text, for a two-line excerpt. */
-internal fun summaryText(description: String): String = plainText(description).replace(Regex("\\s+"), " ").trim()
+internal fun summaryText(description: String): String = plainText(description).replace(Whitespace, " ").trim()
+
+private val Whitespace = Regex("\\s+")
 
 private fun pillLabel(row: EpisodeRow): String? {
     if (row.live) return ON_LIVE

@@ -216,7 +216,8 @@ internal fun PlayerSheet(
     onOpenPodcast: (Podcast) -> Unit,
     playerColors: PlayerColors,
 ) {
-    val playback by controller.state.collectAsState()
+    // Without the position: the sheet has only the mini player's line to move with it, which reads it for itself.
+    val playback by controller.steadyState()
     val podcast by controller.podcast.collectAsState()
     val scope = rememberCoroutineScope()
     val sheet = remember { SheetProgress(if (expanded) 1f else 0f, scope) }
@@ -230,7 +231,11 @@ internal fun PlayerSheet(
     )
     if (episode == null && !expanded && hide == 1f) return
 
-    MaterialTheme(colorScheme = playerColors.applyTo(MaterialTheme.colorScheme)) {
+    // The same scheme for as long as the colours are: a new one, though equal, would have all of the player
+    // recomposed, as everything in it reads its colours.
+    val appScheme = MaterialTheme.colorScheme
+    val playerScheme = remember(playerColors, appScheme) { playerColors.applyTo(appScheme) }
+    MaterialTheme(colorScheme = playerScheme) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val density = LocalDensity.current
             val fullW = constraints.maxWidth
@@ -485,6 +490,8 @@ internal fun PlayerSheet(
                                 controller = controller,
                                 onCollapse = onCollapse,
                                 downloads = downloads,
+                                // Built ahead under the mini player, where none of it shows.
+                                inView = { !collapsed },
                                 artwork = { size ->
                                     Spacer(
                                         Modifier.size(size).onGloballyPositioned {
@@ -543,10 +550,15 @@ private fun MiniPlayerBar(
     thumbAlpha: () -> Float,
 ) {
     val skip by controller.skipIntervals.collectAsState()
+    // Read as the line is drawn, not here: the line is redrawn as the position moves, and the bar isn't recomposed.
+    val ticking = controller.state.collectAsState()
     Column(modifier.fillMaxWidth()) {
-        val duration = playback.durationMs.takeIf { it > 0 } ?: (episode.durationSeconds ?: 0) * 1000
         LinearProgressIndicator(
-            progress = { if (duration > 0) (playback.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f },
+            progress = {
+                val now = ticking.value
+                val duration = now.durationMs.takeIf { it > 0 } ?: (episode.durationSeconds ?: 0) * 1000
+                if (duration > 0) (now.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+            },
             modifier = Modifier.fillMaxWidth().height(2.dp),
             drawStopIndicator = {},
         )

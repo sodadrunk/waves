@@ -31,6 +31,10 @@ newestDates:
 SELECT publishedAt FROM episode WHERE feedUrl = ? AND publishedAt IS NOT NULL
 ORDER BY publishedAt DESC LIMIT ?;
 
+-- Which of a feed's episodes are stored, and with what length: for adding only what is missing.
+lengthsByFeed:
+SELECT guid, durationSeconds FROM episode WHERE feedUrl = ?;
+
 -- From sync: a device that already has the episode keeps its own copy (fillDuration still gives it a length it lacks).
 insertIfAbsent:
 INSERT OR IGNORE INTO episode(feedUrl, guid, title, audioUrl, publishedAt, durationSeconds, description, artworkUrl)

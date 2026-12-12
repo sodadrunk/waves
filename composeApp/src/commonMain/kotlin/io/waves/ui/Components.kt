@@ -313,9 +313,14 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) = Section
 
 /** Strips HTML tags/entities commonly found in feed descriptions. */
 internal fun plainText(html: String): String =
-    html.replace(Regex("<br\\s*/?>|</p>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "")
+    html.replace(LineBreakTags, "\n")
+        .replace(Tags, "")
         .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
         .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
-        .replace(Regex("\n{3,}"), "\n\n")
+        .replace(BlankLines, "\n\n")
         .trim()
+
+// Made once: a list tidies a description for every row it puts up.
+private val LineBreakTags = Regex("<br\\s*/?>|</p>", RegexOption.IGNORE_CASE)
+private val Tags = Regex("<[^>]+>")
+private val BlankLines = Regex("\n{3,}")

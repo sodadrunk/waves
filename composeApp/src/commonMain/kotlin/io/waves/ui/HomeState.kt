@@ -118,10 +118,18 @@ class HomeState(
         val hasEpisodes: Boolean,
     )
 
-    private val episodesByFeed: Flow<Map<String, List<Episode>>> = library.subscriptions.flatMapLatest { podcasts ->
-        if (podcasts.isEmpty()) flowOf(emptyMap())
-        else combine(podcasts.map { p -> library.episodes(p.feedUrl).map { p.feedUrl to it } }) { it.toMap() }
-    }
+    /**
+     * The followed shows, anew only when they change: the library tells of them again with every write to its
+     * shows (a refresh updating a feed's description, a sync), and each telling would be ranked again.
+     */
+    private val subscriptions = library.subscriptions.distinctUntilChanged()
+
+    // By the feeds followed, not the shows as described: a show's new artwork doesn't have every episode read again.
+    private val episodesByFeed: Flow<Map<String, List<Episode>>> =
+        subscriptions.map { shows -> shows.map { it.feedUrl } }.distinctUntilChanged().flatMapLatest { feedUrls ->
+            if (feedUrls.isEmpty()) flowOf(emptyMap())
+            else combine(feedUrls.map { url -> library.episodes(url).map { url to it } }) { it.toMap() }
+        }
 
     private val downloadedIds = downloads.map { list -> list.map { it.episodeId }.toSet() }.distinctUntilChanged()
 
@@ -130,7 +138,7 @@ class HomeState(
 
     /** Downloaded episodes of shows the user doesn't subscribe to, by show. */
     private val otherDownloads: Flow<Map<Podcast, List<Episode>>> =
-        combine(library.subscriptions.map { subs -> subs.map { it.feedUrl }.toSet() }, downloadedIds) { subscribed, ids ->
+        combine(subscriptions.map { subs -> subs.map { it.feedUrl }.toSet() }, downloadedIds) { subscribed, ids ->
             ids.filter { it.feedUrl !in subscribed }.groupBy { it.feedUrl }
         }.distinctUntilChanged().transformLatest { byFeed ->
             val episodes = byFeed.mapValues { (_, ids) -> ids.mapNotNull { library.episode(it) } }.filterValues { it.isNotEmpty() }
@@ -150,13 +158,17 @@ class HomeState(
         val followedAt: Map<String, Long>,
     )
 
-    private val sources = combine(library.subscriptions, episodesByFeed, otherDownloads, hiddenFeeds, library.subscribedAt, ::Sources)
+    private val sources = combine(subscriptions, episodesByFeed, otherDownloads, hiddenFeeds, library.subscribedAt, ::Sources)
 
-    /** Null while online (every stored episode is eligible). A set while offline: only those ids are listed. */
+    /**
+     * Null while online (every stored episode is eligible). A set while offline: only those ids are listed. Anew
+     * only when it changes: a download under way and audio being cached write their progress all the time, and
+     * online none of it changes what is listed.
+     */
     private val playable: Flow<Set<EpisodeId>?> =
         combine(offline, downloads, playbackCache, cachedEpisodeIds) { off, items, entries, cached ->
             if (!off) null else offlinePlayableIds(items, entries, cached)
-        }
+        }.distinctUntilChanged()
 
     private val ranked: StateFlow<Ranked?> =
         combine(sources, library.allProgress, library.history, downloadedAt, playable) { src, progress, history, downloadedAt, playable ->
